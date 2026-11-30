@@ -208,6 +208,7 @@ body::before{background:var(--hg-deep)}
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="/shared/config.js"></script>
 <script src="/shared/auth.js"></script>
+<script src="/shared/foto.js"></script>
 <script>
 /* Tabel profesional: header beku, scroll, sort lewat panah di kanan judul kolom */
 const TBL = {};
@@ -303,7 +304,8 @@ async function fnAkun(body) {
   if (data && data.error) throw new Error(data.error);
   return data;
 }
-async function signedUrl(bucket, path) { if (!path) return null; const { data } = await sb.storage.from(bucket).createSignedUrl(path, 600); return data ? data.signedUrl : null; }
+/** Foto disimpan di Google Drive (lihat /shared/foto.js). Gagal dibuka → null. */
+async function signedUrl(bucket, path) { try { return await HGFoto.url(bucket, path); } catch (e) { toast(e.message, true); return null; } }
 
 /* ---------- UI umum ---------- */
 function toast(msg, err) { const t = $('#toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : ''); clearTimeout(toast.t); toast.t = setTimeout(() => t.className = 'toast', err ? 6000 : 3400); }
@@ -713,8 +715,8 @@ function updAbsen() {
   }).join('');
   $('#absenBtns').querySelectorAll('[data-absen]').forEach(b => b.onclick = () => run(b, async () => {
     const lk = lokasi(); if (!lk.ok) throw new Error(lk.msg);
-    const blob = await snapBlob(b.dataset.absen), path = `${ME.id}/${TODAY}-${b.dataset.absen}-${Date.now()}.jpg`;
-    const up = await sb.storage.from('foto-absen').upload(path, blob, { contentType: 'image/jpeg' }); if (up.error) throw new Error('Gagal unggah foto: ' + up.error.message);
+    const blob = await snapBlob(b.dataset.absen);
+    const path = await HGFoto.unggah('foto-absen', `${TODAY}-${b.dataset.absen}-${Date.now()}.jpg`, blob);
     const r = await q(sb.rpc('absen', { p_sesi: b.dataset.absen, p_lat: lk.lat, p_lng: lk.lng, p_akurasi: lk.acc, p_foto: path }));
     toast(`Absen ${b.dataset.absen.toLowerCase()} tercatat pukul ${r.jam} di ${r.titik}.`); absenSaya();
   }));
