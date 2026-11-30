@@ -129,6 +129,7 @@ h1{font-size:22px;margin:4px 0 14px;letter-spacing:-.01em}
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="/shared/config.js"></script>
 <script src="/shared/auth.js"></script>
+<script src="/shared/foto.js"></script>
 <script>
 /* =====================================================================
    APLIKASI KURIR — tersambung ke Supabase. Hanya data milik kurir sendiri (RLS).
@@ -170,7 +171,8 @@ async function loadBase() {
   ]);
   Object.assign(D, { sessions: s, points: pt, areaId: pg[0] ? pg[0].area_id : null, areas: a, branches: b });
 }
-async function signedUrl(bucket, path) { if (!path) return null; const { data } = await sb.storage.from(bucket).createSignedUrl(path, 600); return data ? data.signedUrl : null; }
+/** Foto disimpan di Google Drive (lihat /shared/foto.js). Gagal dibuka → null. */
+async function signedUrl(bucket, path) { try { return await HGFoto.url(bucket, path); } catch (e) { toast(e.message, true); return null; } }
 
 /* ---------- UI umum ---------- */
 function toast(msg, err) { const t = $('#toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : ''); clearTimeout(toast.t); toast.t = setTimeout(() => t.className = 'toast', err ? 6000 : 3400); }
@@ -263,9 +265,8 @@ function updAbsen() {
   $('#absenBtn').innerHTML = `<button class="btn-primary btn-block" id="goAbsen" ${why ? 'disabled' : ''}>${aktif ? 'Ambil foto & absen ' + aktif.sesi : 'Absen'}</button>${why ? `<p class="small muted" style="text-align:center;margin:8px 0 0">${why}</p>` : ''}`;
   const b = $('#goAbsen'); if (b && !why) b.onclick = () => run(b, async () => {
     const lk = lokasi(); if (!lk.ok) throw new Error(lk.msg);
-    const blob = await snapBlob(aktif.sesi), path = `${ME.id}/${TODAY}-${aktif.sesi}-${Date.now()}.jpg`;
-    const up = await sb.storage.from('foto-absen').upload(path, blob, { contentType: 'image/jpeg' });
-    if (up.error) throw new Error('Gagal mengunggah foto. Periksa koneksi lalu coba lagi.');
+    const blob = await snapBlob(aktif.sesi);
+    const path = await HGFoto.unggah('foto-absen', `${TODAY}-${aktif.sesi}-${Date.now()}.jpg`, blob);
     const r = await q(sb.rpc('absen', { p_sesi: aktif.sesi, p_lat: lk.lat, p_lng: lk.lng, p_akurasi: lk.acc, p_foto: path }));
     toast(`Absen ${aktif.sesi} berhasil pukul ${r.jam} di ${r.titik}.`); await loadRiwayat(); updAbsen();
   });
@@ -335,10 +336,7 @@ function formR(tipe, all, v) {
       if (!F.foto_jarak_path) throw new Error('Add the distance proof.'); if (!row.cust_terjauh) throw new Error('Fill in the farthest customer name.'); if (!F.foto_box_path) throw new Error('Take the farthest box photo.');
     }
     for (const [k, blob] of Object.entries(F)) {
-      const path = `${ME.id}/${tgl}-${tipe}-${k.replace('_path', '')}-${Date.now()}.jpg`;
-      const up = await sb.storage.from('foto-reimburse').upload(path, blob, { contentType: 'image/jpeg' });
-      if (up.error) throw new Error('Photo upload failed. Check your connection and try again.');
-      row[k] = path;
+      row[k] = await HGFoto.unggah('foto-reimburse', `${tgl}-${tipe}-${k.replace('_path', '')}-${Date.now()}.jpg`, blob);
     }
     const { error } = await sb.from('dlv_reimburse').insert(row);
     if (error) throw new Error(/dlv_reimburse_jarak_1x/.test(error.message) ? 'Only one distance claim per session.' : /row-level security/.test(error.message) ? 'Request not allowed. Make sure the date is within the last 14 days.' : error.message);
