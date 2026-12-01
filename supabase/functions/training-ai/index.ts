@@ -1,11 +1,25 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { encodeBase64 } from "jsr:@std/encoding@1/base64";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
+
+// =====================================================================
+// CHAT AI LMS — semua divisi
+// Pengetahuan diambil dari tabel lms_ai_pengetahuan (diisi otomatis dari Backoffice → LMS:
+// modul, gallery, case mingguan, cases). Untuk Delivery, materi bawaan di bawah ikut dipakai.
+//
+// Aksi (POST):
+//   { message, role, divisi }        → jawaban Chat AI (peserta LMS divisi itu, kuota harian)
+//   { action: "ekstrak", divisi, id? } → baca 1 file modul/gallery yang menunggu dengan Gemini,
+//                                        simpan teksnya (hanya admin LMS divisi itu) → { sisa }
+// Secrets: GEMINI_API_KEY, HG_SECRET_KEY, HG_PUBLISHABLE_KEY. Opsional: SITE_URL, GEMINI_MODEL, GEMINI_MODEL_EKSTRAK
+// Pengaturan: matikan "Verify JWT".
+// =====================================================================
 
 // Batas pertanyaan Chat AI per orang per hari (lihat migration 008)
 const DAILY_LIMIT = 60;
@@ -254,23 +268,44 @@ const TRAINING_KNOWLEDGE: TrainingChunk[] = [
   }
 ];
 
-const ALLOWED_ROLES = ["korlap", "kurir", "packing"] as const;
-type AllowedRole = typeof ALLOWED_ROLES[number];
+// ---------------------------------------------------------------------
+// Pengaturan
+// ---------------------------------------------------------------------
+const SB_URL = Deno.env.get("SUPABASE_URL")!;
+const SECRET = Deno.env.get("HG_SECRET_KEY") ?? Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const PUB = Deno.env.get("HG_PUBLISHABLE_KEY") ?? Deno.env.get("SUPABASE_ANON_KEY") ?? Deno.env.get("SUPABASE_PUBLISHABLE_KEY") ?? "";
+const SITE = (Deno.env.get("SITE_URL") ?? "https://dapursehatindonesia.pages.dev").replace(/\/$/, "");
+const MODEL_CHAT = Deno.env.get("GEMINI_MODEL") ?? "gemini-3.5-flash-lite";
+const MODEL_EKSTRAK = Deno.env.get("GEMINI_MODEL_EKSTRAK") ?? MODEL_CHAT;
+const GEMINI = "https://generativelanguage.googleapis.com";
+const MAX_FILE = 50 * 1024 * 1024;        // file modul maksimal 50 MB
+const MAX_INLINE = 14 * 1024 * 1024;      // di atas ini lewat Gemini Files API
 
-const ROLE_LABELS: Record<AllowedRole, string> = {
-  korlap: "KORLAP",
-  kurir: "KURIR",
-  packing: "TIM PACKING",
-};
+const db = createClient(SB_URL, SECRET, { auth: { persistSession: false, autoRefreshToken: false } });
 
-const ROLE_INSTRUCTIONS: Record<AllowedRole, string> = {
+class Fail extends Error { constructor(public status: number, msg: string) { super(msg); } }
+
+// Instruksi role bawaan Delivery (role divisi lain memakai deskripsi role dari Backoffice)
+const ROLE_DLV: Record<string, string> = {
   korlap: "Utamakan kontrol dan kesiapan operasional, monitoring, deteksi dini, koordinasi, coaching, action, follow-up sampai masalah selesai, evaluasi, dan pencegahan masalah berulang.",
   kurir: "Utamakan kesiapan pengiriman, keselamatan pengemudi dan pengguna jalan, kesiapan kendaraan/perlengkapan, handling box/makanan, etika pelayanan, complaint, komunikasi, dan pelaporan kendala.",
   packing: "Utamakan penerimaan box, pemeriksaan jumlah/kondisi/label/sesi, scan, higienitas, perlengkapan packing, final check, manifest, status READY, dan serah terima.",
 };
-
+const TOPIK_DLV = `- bisnis catering dan operasional catering
+- food operation dan packing makanan
+- quality checking pesanan
+- shipment, delivery, dan pengiriman pesanan
+- kendala motor/kendaraan atau kendala lain di jalan
+- kendala bbm jika terjadi kelangkaan bbm karena mempengaruhi pengiriman
+- kurir/driver
+- customer dan customer complaint
+- penanganan kendala pengiriman
+- SOP operasional catering dan shipment`;
+const TOPIK_UMUM = `- bisnis catering dan operasional catering Healthy Go
+- food operation, dapur, produksi, kebersihan, dan keamanan pangan
+- SOP operasional divisi`;
 const SYSTEM_PROMPT = `
-Kamu adalah Chat AI Assistant untuk Healthy Go Training.
+Kamu adalah Chat AI Assistant untuk Healthy Go Training divisi {{DIVISI}}.
 
 TUGAS UTAMA:
 - Membantu pengguna memahami SOP, materi training, dan menyelesaikan kendala operasional Healthy Go secara praktis, akurat, dan mudah dipahami.
@@ -290,18 +325,10 @@ ATURAN MATERI:
 - Bila berguna, sebutkan nama modul dan halaman sebagai sumber.
 
 BATASAN TOPIK:
-- bisnis catering dan operasional catering
-- food operation dan packing makanan
-- quality checking pesanan
-- shipment, delivery, dan pengiriman pesanan
-- kendala motor/kendaraan atau kendala lain di jalan
-- kendala bbm jika terjadi kelangkaan bbm karena mempengaruhi pengiriman
-- kurir/driver
-- customer dan customer complaint
-- penanganan kendala pengiriman
-- SOP operasional catering dan shipment
+{{TOPIK}}
+- semua hal yang dibahas dalam materi training divisi {{DIVISI}} (modul, studi kasus, case mingguan, gallery)
 - training operasional Healthy Go
-- Untuk topik di luar cakupan, jawab: "Maaf, saya hanya dapat membantu pertanyaan seputar bisnis catering dan shipment/delivery."
+- Untuk topik di luar cakupan, jawab: "Maaf, saya hanya dapat membantu pertanyaan seputar materi training dan operasional divisi {{DIVISI}}."
 
 PENANGANAN KENDALA OPERASIONAL:
 - Identifikasi masalah utama.
@@ -338,6 +365,7 @@ TUJUAN AKHIR:
 Membantu pengguna mengambil tindakan operasional yang tepat berdasarkan informasi dan SOP Healthy Go yang tersedia, tanpa mengarang informasi atau mengorbankan keselamatan.
 `;
 
+// Kata kunci umum operasional: pertanyaan yang memuat salah satunya selalu dianggap dalam cakupan
 const SCOPE_KEYWORDS = [
   "catering", "katering", "food", "makanan", "meal", "packing", "pack", "box",
   "order", "pesanan", "delivery", "deliver", "shipment", "shipping", "pengiriman",
@@ -348,9 +376,14 @@ const SCOPE_KEYWORDS = [
   "kirim", "mengirim", "antar", "mengantar", "serah terima", "scan", "manifest",
   "higien", "hygiene", "grooming", "seragam", "helm", "sepatu", "atribut",
   "korlap", "packing list", "order sheet", "suhu", "bocor", "terbuka", "selisih",
-  "jumlah", "ready", "mogok", "kecelakaan", "customer tidak bisa dihubungi",
-  "pilar", "castl", "sopan", "lapor", "cepat", "aman", "tepat", "komplain",
-  "kendala", "plating", "apd", "hairnet", "masker", "jadwal", "bbm", "bensin"
+  "jumlah", "ready", "mogok", "kecelakaan", "pilar", "castl", "sopan", "lapor",
+  "kendala", "plating", "apd", "hairnet", "masker", "jadwal", "bbm", "bensin",
+  // dapur / kitchen / gudang
+  "dapur", "kitchen", "masak", "memasak", "resep", "bahan", "porsi", "menu", "chef", "cook",
+  "chiller", "freezer", "kulkas", "simpan", "penyimpanan", "fifo", "expired", "kedaluwarsa",
+  "cuci", "sanitasi", "bersih", "kebersihan", "pisau", "talenan", "kompor", "oven", "goreng",
+  "rebus", "kukus", "panggang", "potong", "timbang", "gramasi", "kontaminasi", "alergi",
+  "haccp", "halal", "stok", "gudang", "warehouse", "barang", "supplier", "terima barang",
 ];
 
 const STOP_WORDS = new Set([
@@ -358,212 +391,300 @@ const STOP_WORDS = new Set([
   "di", "ke", "dari", "yang", "dan", "atau", "untuk", "dengan", "saya", "aku",
   "gw", "gue", "gua", "kami", "kita", "kamu", "anda", "nya", "itu", "ini", "ada",
   "tidak", "nggak", "enggak", "gak", "ga", "harus", "bisa", "dong", "sih", "ya",
-  "dong", "tolong", "mohon", "kalau", "jika", "saat", "ketika", "sebelum", "sesudah",
-  "pada", "sudah", "belum", "lagi", "lebih", "yang", "saja", "aja", "sebuah",
+  "tolong", "mohon", "kalau", "jika", "saat", "ketika", "sebelum", "sesudah",
+  "pada", "sudah", "belum", "lagi", "lebih", "saja", "aja", "sebuah", "cara", "boleh",
 ]);
 
 function normalize(value: string): string {
   return value.toLowerCase()
     .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[̀-ͯ]/g, "")
     .replace(/[^a-z0-9\s-]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
-
-function isAllowedTopic(message: string): boolean {
-  const text = normalize(message);
-  return SCOPE_KEYWORDS.some((keyword) => text.includes(normalize(keyword)));
-}
-
-function queryTerms(message: string): string[] {
-  return [...new Set(normalize(message).split(/\s+/).filter((term) => term.length > 2 && !STOP_WORDS.has(term)))];
-}
-
-function retrieveKnowledge(message: string, role: AllowedRole, maxChunks = 4): TrainingChunk[] {
-  const normalizedMessage = normalize(message);
-  const terms = queryTerms(message);
-
-  const scored = TRAINING_KNOWLEDGE.map((chunk) => {
-    const searchable = normalize([
-      chunk.module,
-      chunk.topics.join(" "),
-      chunk.keywords.join(" "),
-      chunk.content,
-    ].join(" "));
-    let score = 0;
-
-    for (const keyword of chunk.keywords) {
-      const normalizedKeyword = normalize(keyword);
-      if (normalizedKeyword && normalizedMessage.includes(normalizedKeyword)) score += normalizedKeyword.includes(" ") ? 5 : 3;
-    }
-
-    const contentTerms = new Set(searchable.split(/\s+/));
-    for (const term of terms) {
-      if (contentTerms.has(term)) score += 1;
-    }
-
-    // Only boost role relevance after a real query match, so the selected role
-    // does not cause unrelated chunks to be retrieved by itself.
-    if (score > 0) {
-      if (role === "korlap" && chunk.module.toLowerCase().includes("korlap")) score += 2;
-      if (role === "kurir" && chunk.module.toLowerCase().includes("zero complaint")) score += 2;
-      if (role === "packing" && chunk.module.toLowerCase().includes("packing")) score += 2;
-    }
-
-    return { chunk, score };
-  });
-
-  return scored
-    .filter((item) => item.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, maxChunks)
-    .map((item) => item.chunk);
-}
+const adaKataScope = (message: string) => { const t = normalize(message); return SCOPE_KEYWORDS.some((k) => t.includes(normalize(k))); };
+const queryTerms = (message: string) => [...new Set(normalize(message).split(/\s+/).filter((t) => t.length > 2 && !STOP_WORDS.has(t)))];
 
 function jsonResponse(payload: unknown, status = 200): Response {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: { ...corsHeaders, "Content-Type": "application/json" },
-  });
+  return new Response(JSON.stringify(payload), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 }
 
 // ---------------------------------------------------------------------
-// BARU: hanya pengguna yang login & punya akses Training, dengan batas harian.
-// Memakai token login pengguna sendiri (bukan secret key), jadi aturan
-// keamanan database (RLS) tetap berlaku.
+// Pengetahuan: database (semua divisi) + materi bawaan Delivery
 // ---------------------------------------------------------------------
-async function cekPengguna(req: Request): Promise<Response | null> {
-  const auth = req.headers.get("Authorization") ?? "";
-  const token = auth.replace(/^Bearer\s+/i, "");
-  if (!token) return jsonResponse({ error: "Silakan login terlebih dahulu." }, 401);
+type Potongan = { judul: string; isi: string; role: string | null; kata: string[]; cari: string; judulN: Set<string>; kataN: Set<string> };
 
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const key = Deno.env.get("HG_PUBLISHABLE_KEY") ?? Deno.env.get("SUPABASE_ANON_KEY") ?? Deno.env.get("SUPABASE_PUBLISHABLE_KEY") ?? "";
-  if (!key) return jsonResponse({ error: "Publishable key belum diatur. Tambahkan secret HG_PUBLISHABLE_KEY." }, 500);
-  const sb = createClient(url, key, {
-    global: { headers: { Authorization: `Bearer ${token}` } },
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+function potongan(judul: string, isi: string, role: string | null, kata: string[] = []): Potongan {
+  const cari = normalize(judul + " " + kata.join(" ") + " " + isi);
+  return { judul, isi, role, kata, cari, judulN: new Set(normalize(judul).split(" ")), kataN: new Set(cari.split(" ")) };
+}
 
-  const { data: { user }, error } = await sb.auth.getUser(token);
-  if (error || !user) return jsonResponse({ error: "Sesi tidak valid. Silakan login ulang." }, 401);
-
-  const { data: boleh } = await sb.rpc("boleh_akses", { p_user: user.id, p_app: "dlv-train" });
-  if (boleh !== true) return jsonResponse({ error: "Anda tidak punya akses ke Training." }, 403);
-
-  const { data: ke, error: ke_err } = await sb.rpc("lms_ai_pakai", { p_batas: DAILY_LIMIT });
-  if (ke_err) return jsonResponse({ error: "Gagal memeriksa kuota Chat AI.", details: ke_err.message }, 500);
-  if (ke === -1) {
-    return jsonResponse({
-      answer: `Batas ${DAILY_LIMIT} pertanyaan Chat AI per hari sudah tercapai. Silakan lanjutkan besok, atau tanyakan langsung ke Korlap/PIC.`,
-    });
-  }
+function roleBawaan(module: string): string | null {
+  const m = module.toLowerCase();
+  if (m.includes("korlap")) return "korlap";
+  if (m.includes("zero complaint")) return "kurir";
+  if (m.includes("packing")) return "packing";
   return null;
+}
+const BAWAAN_DLV: Potongan[] = TRAINING_KNOWLEDGE.map((c) =>
+  potongan(`${c.module} (hal. ${c.pages})`, c.content, roleBawaan(c.module), [...c.keywords, ...c.topics]));
+
+const cache = new Map<string, { t: number; data: Potongan[] }>();
+async function pengetahuan(divisi: string): Promise<Potongan[]> {
+  const c = cache.get(divisi);
+  if (c && Date.now() - c.t < 60_000) return c.data;
+  const { data, error } = await db.from("lms_ai_pengetahuan").select("judul, isi, role_kode, sumber")
+    .eq("division_id", divisi).eq("aktif", true).eq("status", "siap").not("isi", "is", null).limit(5000);
+  if (error) throw new Error("Gagal membaca pengetahuan AI: " + error.message);
+  const hasil: Potongan[] = [];
+  for (const r of data ?? []) {
+    const isi = String(r.isi ?? "").trim();
+    if (!isi) continue;
+    // Modul panjang dipecah per bagian "## ..." supaya yang dikirim ke AI hanya bagian yang relevan
+    const bagian = isi.split(/^##\s+/m).map((b) => b.trim()).filter(Boolean);
+    if (bagian.length <= 1) { hasil.push(potongan(r.judul, isi, r.role_kode)); continue; }
+    for (const b of bagian) {
+      const [baris1, ...lain] = b.split("\n");
+      const teks = lain.join("\n").trim() || baris1;
+      for (let i = 0; i < teks.length; i += 2500) hasil.push(potongan(`${r.judul} — ${baris1.trim()}`, teks.slice(i, i + 2500), r.role_kode));
+    }
+  }
+  if (divisi === "DLV") hasil.push(...BAWAAN_DLV);
+  cache.set(divisi, { t: Date.now(), data: hasil });
+  return hasil;
+}
+
+function cariPengetahuan(daftar: Potongan[], message: string, role: string, maks = 5) {
+  const pesan = normalize(message), terms = queryTerms(message);
+  return daftar.map((c) => {
+    let skor = 0;
+    for (const k of c.kata) { const n = normalize(k); if (n && pesan.includes(n)) skor += n.includes(" ") ? 5 : 3; }
+    for (const t of terms) {
+      if (c.judulN.has(t)) skor += 2;
+      if (c.kataN.has(t)) skor += 1;
+      else if (t.length >= 5 && c.cari.includes(t.slice(0, Math.max(5, t.length - 2)))) skor += 0.5;   // imbuhan: "pengiriman" ~ "kirim..."
+    }
+    if (skor > 0 && c.role && c.role === role) skor += 2;
+    return { c, skor };
+  }).filter((x) => x.skor > 0).sort((a, b) => b.skor - a.skor).slice(0, maks);
+}
+
+// ---------------------------------------------------------------------
+// Pengguna
+// ---------------------------------------------------------------------
+function klienPengguna(req: Request) {
+  const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+  if (!token) throw new Fail(401, "Silakan login terlebih dahulu.");
+  if (!PUB) throw new Fail(500, "Publishable key belum diatur. Tambahkan secret HG_PUBLISHABLE_KEY.");
+  const sb = createClient(SB_URL, PUB, { global: { headers: { Authorization: `Bearer ${token}` } }, auth: { persistSession: false, autoRefreshToken: false } });
+  return { sb, token };
+}
+async function penggunaLogin(req: Request) {
+  const { sb, token } = klienPengguna(req);
+  const { data: { user }, error } = await sb.auth.getUser(token);
+  if (error || !user) throw new Fail(401, "Sesi tidak valid. Silakan login ulang.");
+  return { sb, user };
+}
+
+// ---------------------------------------------------------------------
+// Gemini
+// ---------------------------------------------------------------------
+async function gemini(model: string, body: unknown) {
+  const key = Deno.env.get("GEMINI_API_KEY");
+  if (!key) throw new Fail(500, "GEMINI_API_KEY belum dikonfigurasi di Supabase Secrets.");
+  const r = await fetch(`${GEMINI}/v1beta/models/${model}:generateContent`, {
+    method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key }, body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (!r.ok) { console.error("Gemini API Error:", j); throw new Fail(r.status, "Gemini: " + (j?.error?.message || "request gagal")); }
+  const cand = j?.candidates?.[0];
+  const teks = cand?.content?.parts?.map((p: { text?: string }) => p.text || "").join("").trim();
+  return { teks: teks || "", selesai: cand?.finishReason, blok: j?.promptFeedback?.blockReason };
+}
+
+/** Upload file besar ke Gemini Files API → file_uri */
+async function unggahGemini(bytes: Uint8Array, mime: string, nama: string): Promise<string> {
+  const key = Deno.env.get("GEMINI_API_KEY")!;
+  const mulai = await fetch(`${GEMINI}/upload/v1beta/files`, {
+    method: "POST",
+    headers: { "x-goog-api-key": key, "X-Goog-Upload-Protocol": "resumable", "X-Goog-Upload-Command": "start",
+      "X-Goog-Upload-Header-Content-Length": String(bytes.length), "X-Goog-Upload-Header-Content-Type": mime, "Content-Type": "application/json" },
+    body: JSON.stringify({ file: { display_name: nama.slice(0, 100) } }),
+  });
+  const url = mulai.headers.get("x-goog-upload-url");
+  if (!url) throw new Error("Gagal memulai upload ke Gemini (" + mulai.status + ").");
+  const up = await fetch(url, { method: "POST", headers: { "X-Goog-Upload-Offset": "0", "X-Goog-Upload-Command": "upload, finalize" }, body: bytes });
+  let f = (await up.json())?.file;
+  if (!f?.uri) throw new Error("Upload file ke Gemini gagal.");
+  for (let i = 0; i < 30 && f.state === "PROCESSING"; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    f = await (await fetch(`${GEMINI}/v1beta/${f.name}`, { headers: { "x-goog-api-key": key } })).json();
+  }
+  if (f.state === "FAILED") throw new Error("Gemini gagal memproses file.");
+  return f.uri;
+}
+
+// ---------------------------------------------------------------------
+// Ekstrak teks modul (PDF) / gallery (gambar)
+// ---------------------------------------------------------------------
+function alamatUnduh(url: string): string {
+  if (url.startsWith("/")) return SITE + url;
+  const drive = url.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:[^#]*&)?id=)([A-Za-z0-9_-]{20,})/);
+  if (drive) return `https://drive.usercontent.google.com/download?id=${drive[1]}&export=download&confirm=t`;
+  const slides = url.match(/docs\.google\.com\/presentation\/d\/([A-Za-z0-9_-]{20,})/);
+  if (slides) return `https://docs.google.com/presentation/d/${slides[1]}/export/pdf`;
+  const doc = url.match(/docs\.google\.com\/document\/d\/([A-Za-z0-9_-]{20,})/);
+  if (doc) return `https://docs.google.com/document/d/${doc[1]}/export?format=pdf`;
+  return url;
+}
+function jenisFile(b: Uint8Array, header: string): string | null {
+  if (b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46) return "application/pdf";
+  if (b[0] === 0xff && b[1] === 0xd8) return "image/jpeg";
+  if (b[0] === 0x89 && b[1] === 0x50) return "image/png";
+  if (String.fromCharCode(...b.slice(8, 12)) === "WEBP") return "image/webp";
+  if (/^image\/(jpeg|png|webp|heic|heif)/.test(header)) return header.split(";")[0];
+  return null;
+}
+
+const PROMPT_PDF = `Kamu menyalin materi training perusahaan katering Healthy Go menjadi teks untuk basis pengetahuan Chat AI.
+Tulis ulang SELURUH isi dokumen secara lengkap dan setia (jangan meringkas berlebihan, jangan menambah informasi baru).
+Format:
+- Setiap halaman/slide diawali baris "## Halaman N — <topik halaman>".
+- Isi berupa poin atau paragraf singkat. Pertahankan istilah, angka, urutan langkah, dan aturan penting.
+- Tabel ditulis sebagai daftar baris. Gambar/diagram dijelaskan singkat maknanya.
+Gunakan Bahasa Indonesia, tanpa pembuka atau penutup.`;
+const PROMPT_GAMBAR = `Kamu menyalin gambar materi training perusahaan katering Healthy Go menjadi teks untuk basis pengetahuan Chat AI.
+1. Salin semua tulisan yang terlihat di gambar apa adanya.
+2. Jelaskan singkat isi/maksud gambar (mis. standar seragam, langkah kerja, contoh benar/salah).
+Jangan menebak hal yang tidak terlihat. Bahasa Indonesia, tanpa pembuka atau penutup.`;
+
+async function ekstrakSatu(row: { id: string; judul: string; file_url: string; sumber: string }) {
+  if (!row.file_url) throw new Error("Tidak ada file/link.");
+  const r = await fetch(alamatUnduh(row.file_url), { redirect: "follow" });
+  if (!r.ok) throw new Error(`File tidak bisa diunduh (HTTP ${r.status}). Pastikan link dibagikan "Siapa saja yang memiliki link".`);
+  const panjang = Number(r.headers.get("content-length") || 0);
+  if (panjang > MAX_FILE) throw new Error("File lebih dari 50 MB. Pecah materinya menjadi beberapa modul.");
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  if (bytes.length > MAX_FILE) throw new Error("File lebih dari 50 MB. Pecah materinya menjadi beberapa modul.");
+  const mime = jenisFile(bytes, r.headers.get("content-type") || "");
+  if (!mime) throw new Error("Link bukan file PDF/gambar yang bisa dibaca (mungkin halaman web, video, atau file tidak dibagikan publik). Upload PDF-nya di form modul, atau pakai link Google Drive yang dibagikan publik.");
+  const bagianFile = bytes.length > MAX_INLINE
+    ? { file_data: { mime_type: mime, file_uri: await unggahGemini(bytes, mime, row.judul) } }
+    : { inline_data: { mime_type: mime, data: encodeBase64(bytes) } };
+  const prompt = mime === "application/pdf" ? PROMPT_PDF : PROMPT_GAMBAR;
+  const g = await gemini(MODEL_EKSTRAK, {
+    contents: [{ role: "user", parts: [bagianFile, { text: `Judul materi: ${row.judul}\n\n${prompt}` }] }],
+    generationConfig: { temperature: 0.1, maxOutputTokens: 16000 },
+  });
+  if (!g.teks) throw new Error("AI tidak menghasilkan teks" + (g.blok ? ` (${g.blok})` : "") + ".");
+  return { isi: g.teks, terpotong: g.selesai === "MAX_TOKENS" };
+}
+
+async function aksiEkstrak(req: Request, body: Record<string, unknown>) {
+  const divisi = String(body.divisi ?? "").toUpperCase();
+  if (!/^[A-Z0-9_-]{1,20}$/.test(divisi)) throw new Fail(400, "Divisi tidak valid.");
+  const { sb } = await penggunaLogin(req);
+  const { data: boleh } = await sb.rpc("lms_kelola", { p_div: divisi });
+  if (boleh !== true) throw new Fail(403, "Anda tidak punya akses mengelola LMS divisi ini.");
+
+  // Proses yang macet > 5 menit dianggap menunggu lagi
+  await db.from("lms_ai_pengetahuan").update({ status: "menunggu" }).eq("division_id", divisi).eq("status", "proses")
+    .lt("diproses_at", new Date(Date.now() - 5 * 60_000).toISOString());
+
+  let q = db.from("lms_ai_pengetahuan").select("id, judul, file_url, sumber").eq("division_id", divisi);
+  q = body.id ? q.eq("id", String(body.id)) : q.eq("status", "menunggu").eq("aktif", true).order("updated_at");
+  const { data: rows } = await q.limit(1);
+  const row = rows?.[0];
+  const sisa = async () => (await db.from("lms_ai_pengetahuan").select("id", { count: "exact", head: true })
+    .eq("division_id", divisi).eq("status", "menunggu").eq("aktif", true)).count ?? 0;
+  if (!row) return { ok: true, diproses: null, sisa: await sisa() };
+  if (!["modul", "gallery"].includes(row.sumber)) return { ok: true, diproses: null, sisa: await sisa() };
+
+  await db.from("lms_ai_pengetahuan").update({ status: "proses", diproses_at: new Date().toISOString(), pesan: null }).eq("id", row.id);
+  try {
+    const h = await ekstrakSatu(row);
+    await db.from("lms_ai_pengetahuan").update({ status: "siap", isi: h.isi, diedit: false,
+      pesan: h.terpotong ? "Materi sangat panjang: hanya sebagian yang terbaca. Sebaiknya pecah menjadi beberapa modul." : null }).eq("id", row.id);
+    cache.delete(divisi);
+    return { ok: true, diproses: { id: row.id, judul: row.judul, status: "siap", panjang: h.isi.length }, sisa: await sisa() };
+  } catch (e) {
+    const pesan = e instanceof Error ? e.message : String(e);
+    await db.from("lms_ai_pengetahuan").update({ status: "gagal", pesan: pesan.slice(0, 500) }).eq("id", row.id);
+    return { ok: true, diproses: { id: row.id, judul: row.judul, status: "gagal", pesan }, sisa: await sisa() };
+  }
+}
+
+// ---------------------------------------------------------------------
+// Chat
+// ---------------------------------------------------------------------
+async function aksiChat(req: Request, body: Record<string, unknown>) {
+  const message = String(body?.message ?? "").trim();
+  const roleKey = String(body?.role ?? "").toLowerCase().trim();
+  const divisi = String(body?.divisi ?? "DLV").toUpperCase();
+  if (!message) throw new Fail(400, "Pertanyaan tidak boleh kosong.");
+  if (message.length > 2000) throw new Fail(400, "Pertanyaan terlalu panjang (maksimal 2000 karakter).");
+  if (!/^[A-Z0-9_-]{1,20}$/.test(divisi)) throw new Fail(400, "Divisi tidak valid.");
+
+  const [{ data: div }, { data: role }] = await Promise.all([
+    db.from("lms_divisi").select("division_id, judul, app_id, chat_ai, aktif").eq("division_id", divisi).maybeSingle(),
+    db.from("lms_roles").select("kode, nama, deskripsi").eq("division_id", divisi).eq("kode", roleKey).maybeSingle(),
+  ]);
+  if (!div || !div.aktif) throw new Fail(404, "LMS divisi ini belum aktif.");
+  if (!div.chat_ai) throw new Fail(403, "Chat AI belum diaktifkan untuk LMS " + div.judul + ".");
+  if (!role) throw new Fail(400, "Role tidak valid. Pilih role kamu dulu.");
+
+  const daftar = await pengetahuan(divisi);
+  const hasil = cariPengetahuan(daftar, message, role.kode, 5);
+  const skorTop = hasil[0]?.skor ?? 0;
+  // Di luar cakupan (tanpa kata operasional & tidak cocok dengan materi) → tolak tanpa memanggil Gemini
+  if (!adaKataScope(message) && skorTop < 2) {
+    return { answer: `Maaf, saya hanya dapat membantu pertanyaan seputar materi training dan operasional divisi ${div.judul}.` };
+  }
+  if (!hasil.length) {
+    return { answer: "Informasi tersebut belum tersedia dalam materi training yang saya miliki. Untuk memastikan tindakan yang sesuai, silakan konfirmasi kepada atasan/PIC terkait, atau kirim pertanyaan lewat menu Ask Trainer." };
+  }
+
+  // Cek login, akses LMS divisi, dan kuota harian sebelum memanggil Gemini
+  const { sb, user } = await penggunaLogin(req);
+  if (div.app_id) {
+    const { data: boleh } = await sb.rpc("boleh_akses", { p_user: user.id, p_app: div.app_id });
+    if (boleh !== true) throw new Fail(403, "Anda tidak punya akses ke LMS " + div.judul + ".");
+  }
+  const { data: ke, error: keErr } = await sb.rpc("lms_ai_pakai", { p_batas: DAILY_LIMIT });
+  if (keErr) throw new Fail(500, "Gagal memeriksa kuota Chat AI: " + keErr.message);
+  if (ke === -1) return { answer: `Batas ${DAILY_LIMIT} pertanyaan Chat AI per hari sudah tercapai. Silakan lanjutkan besok, atau tanyakan langsung ke atasan/PIC.` };
+
+  const konteks = hasil.map(({ c }, i) => `[SUMBER ${i + 1}]\nMateri: ${c.judul}\n${c.isi}`).join("\n\n");
+  const instruksi = divisi === "DLV" && ROLE_DLV[role.kode] ? ROLE_DLV[role.kode]
+    : `Jawab sesuai tugas dan tanggung jawab role ${role.nama} di divisi ${div.judul}.${role.deskripsi ? " Fokus role: " + role.deskripsi + "." : ""}`;
+  const sistem = SYSTEM_PROMPT
+    .replaceAll("{{DIVISI}}", div.judul)
+    .replace("{{TOPIK}}", divisi === "DLV" ? TOPIK_DLV : TOPIK_UMUM)
+    .replace("{{ROLE_LABEL}}", role.nama)
+    .replace("{{ROLE_INSTRUCTION}}", instruksi)
+    + "\n\nMATERI TRAINING YANG RELEVAN:\n" + konteks;
+
+  const g = await gemini(MODEL_CHAT, {
+    system_instruction: { parts: [{ text: sistem }] },
+    contents: [{ role: "user", parts: [{ text: message }] }],
+    generationConfig: { temperature: 0.2, maxOutputTokens: 650 },
+  });
+  if (!g.teks) throw new Fail(502, "Gemini tidak memberikan jawaban" + (g.blok ? ` (${g.blok})` : "") + ".");
+  return { answer: g.teks };
 }
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
-
   try {
     const body = await req.json();
-    const message = String(body?.message ?? "").trim();
-    const rawRole = String(body?.role ?? "").toLowerCase().trim();
-
-    if (!message) return jsonResponse({ error: "Pertanyaan tidak boleh kosong." }, 400);
-    if (message.length > 2000) return jsonResponse({ error: "Pertanyaan terlalu panjang (maksimal 2000 karakter)." }, 400);
-
-    if (!ALLOWED_ROLES.includes(rawRole as AllowedRole)) {
-      return jsonResponse({
-        error: "Role tidak valid. Pilih KORLAP, KURIR, atau TIM PACKING.",
-      }, 400);
-    }
-
-    const role = rawRole as AllowedRole;
-
-    // Reject out-of-scope messages before calling Gemini (tidak memotong kuota).
-    if (!isAllowedTopic(message)) {
-      return jsonResponse({
-        answer: "Maaf, saya hanya dapat membantu pertanyaan seputar bisnis catering dan shipment/delivery. Silakan tanyakan hal yang berkaitan dengan operasional catering, packing, pengiriman, customer delivery, atau SOP terkait.",
-      });
-    }
-
-    const relevantChunks = retrieveKnowledge(message, role, 4);
-    if (relevantChunks.length === 0) {
-      return jsonResponse({
-        answer: "Informasi tersebut belum tersedia dalam materi training yang saya miliki. Untuk memastikan tindakan yang sesuai, silakan konfirmasi kepada Korlap/PIC terkait.",
-      });
-    }
-
-    // Cek login, akses Training, dan kuota harian sebelum memanggil Gemini
-    const gate = await cekPengguna(req);
-    if (gate) return gate;
-
-    const knowledgeContext = relevantChunks.map((chunk, index) =>
-      `[SUMBER ${index + 1}]\nModul: ${chunk.module}\nHalaman: ${chunk.pages}\nTopik: ${chunk.topics.join(", ")}\nMateri: ${chunk.content}`
-    ).join("\n\n");
-
-    const geminiApiKey = Deno.env.get("GEMINI_API_KEY");
-    if (!geminiApiKey) {
-      throw new Error("GEMINI_API_KEY belum dikonfigurasi di Supabase Secrets.");
-    }
-
-    const model = "gemini-3.5-flash-lite";
-    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-
-    const response = await fetch(geminiUrl, {
-      method: "POST",
-      // API key lewat header, tidak ikut tercatat di URL/log
-      headers: { "Content-Type": "application/json", "x-goog-api-key": geminiApiKey },
-      body: JSON.stringify({
-        system_instruction: {
-          parts: [{
-            text: SYSTEM_PROMPT
-              .replace("{{ROLE_LABEL}}", ROLE_LABELS[role])
-              .replace("{{ROLE_INSTRUCTION}}", ROLE_INSTRUCTIONS[role])
-              + "\n\nMATERI TRAINING YANG RELEVAN:\n" + knowledgeContext,
-          }],
-        },
-        contents: [{
-          role: "user",
-          parts: [{ text: message }],
-        }],
-        generationConfig: {
-          temperature: 0.2,
-          maxOutputTokens: 650,
-        },
-      }),
-    });
-
-    const result = await response.json();
-
-    if (!response.ok) {
-      console.error("Gemini API Error:", result);
-      return jsonResponse({
-        error: "Gemini API Error",
-        details: result?.error?.message || "Request ke Gemini gagal.",
-      }, response.status);
-    }
-
-    const answer = result?.candidates?.[0]?.content?.parts
-      ?.map((part: { text?: string }) => part.text || "")
-      .join("")
-      .trim();
-
-    if (!answer) {
-      return jsonResponse({
-        error: "Gemini tidak memberikan jawaban.",
-        details: result?.promptFeedback?.blockReason || "Jawaban kosong.",
-      }, 502);
-    }
-
-    return jsonResponse({ answer });
+    if (body?.action === "ekstrak") return jsonResponse(await aksiEkstrak(req, body));
+    return jsonResponse(await aksiChat(req, body));
   } catch (error) {
     console.error("Training AI Error:", error);
-    return jsonResponse({
-      error: "Training AI Error",
-      details: error instanceof Error ? error.message : String(error),
-    }, 500);
+    const status = error instanceof Fail ? error.status : 500;
+    const pesan = error instanceof Error ? error.message : String(error);
+    return jsonResponse({ error: pesan, details: pesan }, status);
   }
 });

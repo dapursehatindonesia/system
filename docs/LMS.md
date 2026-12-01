@@ -25,3 +25,22 @@ Kontennya dibaca dari database dan dikelola di **Backoffice → LMS**. Alamat la
 - **Role tidak bisa dihapus** selama masih dipakai konten; nonaktifkan saja, atau pindahkan kontennya dulu.
 - **Chat AI** saat ini hanya berisi materi Delivery; biarkan disembunyikan untuk divisi lain.
 - Pengelola: admin pusat (semua divisi) atau pemegang akses Backoffice di divisinya sendiri.
+
+## Chat AI (semua divisi) — migration 021
+
+Pengetahuan Chat AI diambil dari tabel `lms_ai_pengetahuan`. Tabel ini diisi otomatis oleh trigger dari konten LMS:
+
+| Konten di Backoffice | Masuk ke pengetahuan AI |
+|---|---|
+| Cases, Case mingguan | Teks situasi/penjelasan/solusi langsung dipakai (status **siap**) |
+| Modul (PDF / link Drive / Google Slides/Docs) | Status **menunggu** → dibaca Gemini sekali → **siap** / **gagal** |
+| Gallery (gambar) | Sama seperti modul: teks di gambar + penjelasannya |
+
+- Setelah modul/gallery disimpan, Backoffice langsung memanggil `training-ai` `{ action: "ekstrak" }` sampai antrean habis.
+- Backoffice → LMS → **Pengetahuan AI**: lihat status, koreksi teks hasil baca, baca ulang file, isi manual.
+- Modul panjang dipecah per bagian `## Halaman N — topik`; Chat AI hanya mengirim bagian yang relevan ke Gemini.
+- Konten nonaktif tidak dipakai. Mengganti file/link membuat statusnya menunggu lagi (koreksi lama dihapus).
+- Delivery tetap memakai materi bawaan di kode `training-ai` sebagai tambahan.
+- Chat AI tampil kalau **Chat AI = Tampilkan** di tab Divisi. Role mengikuti tab Role divisi itu.
+- Link Drive harus dibagikan "Siapa saja yang memiliki link". PDF yang di-upload lewat form modul otomatis begitu (maks. 15 MB).
+- Secret opsional: `GEMINI_MODEL`, `GEMINI_MODEL_EKSTRAK`, `SITE_URL` (untuk gambar gallery berupa path lokal).
