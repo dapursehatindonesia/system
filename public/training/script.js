@@ -514,7 +514,7 @@ const chatAiSend=document.getElementById('chatAiSend');
 const chatAiMessages=document.getElementById('chatAiMessages');
 const chatAiStatus=document.getElementById('chatAiStatus');
 const CHAT_AI_ROLE_STORAGE_KEY='healthyGoTrainingChatAiRole';
-const CHAT_AI_ALLOWED_ROLES=['korlap','kurir','packing'];
+const CHAT_AI_ALLOWED_ROLES=Object.keys(roles||{});
 const chatAiRoles=CHAT_AI_ALLOWED_ROLES.filter(key=>roles && roles[key]).map(key=>({key,...roles[key]}));
 let activeChatAiRole=loadChatAiRole();
 
@@ -569,17 +569,22 @@ function openChatAi(){
 function closeChatAi(){if(!chatAiModal)return;chatAiModal.classList.remove('open');chatAiModal.setAttribute('aria-hidden','true');}
 function setChatAiStatus(text='',type=''){if(!chatAiStatus)return;chatAiStatus.textContent=text;chatAiStatus.className=`form-note ${type}`;}
 function normalizeChatAiText(text){return String(text||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim();}
+function chatAiRoleDariTeks(text){
+  // Cocokkan nama/kode role divisi ini (mis. "tim packing", "cook", "helper") di dalam teks
+  const daftar=CHAT_AI_ALLOWED_ROLES.flatMap(key=>[[normalizeChatAiText(roles[key].name),key],[normalizeChatAiText(key),key]]).filter(([n])=>n).sort((a,b)=>b[0].length-a[0].length);
+  const esc=t=>t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const hit=daftar.find(([n])=>new RegExp('(^|\\b)'+esc(n)+'(\\b|$)').test(text));
+  return hit?hit[1]:null;
+}
 function detectChatAiRoleRequest(message){
   const text=normalizeChatAiText(message);
+  const role=chatAiRoleDariTeks(text);
   const changeVerb=/\b(ganti|ubah|rubah|pindah|switch|change)\b/.test(text);
-  const changeIntent=changeVerb&&(/\b(role|peran|posisi|tugas)\b/.test(text)||/\b(ke|jadi)\s+(korlap|kurir|packing|tim packing)\b/.test(text));
-  const explicitRole=/\b(saya|aku|gw|gue|gua|sekarang|jadi|bertugas|sebagai)\b/.test(text)&&/\b(korlap|kurir|packing|tim packing)\b/.test(text);
-  const directRole=/^(korlap|kurir|packing|tim packing)$/.test(text);
+  const changeIntent=changeVerb&&(/\b(role|peran|posisi|tugas)\b/.test(text)||(role&&/\b(ke|jadi)\b/.test(text)));
+  const explicitRole=role&&/\b(saya|aku|gw|gue|gua|sekarang|jadi|bertugas|sebagai)\b/.test(text)&&text.split(' ').length<=6;
+  const directRole=role&&(text===normalizeChatAiText(roles[role].name)||text===role);
   if(!(changeIntent||explicitRole||directRole))return null;
-  if(/\b(korlap)\b/.test(text))return {intent:'change',role:'korlap'};
-  if(/\b(kurir)\b/.test(text))return {intent:'change',role:'kurir'};
-  if(/\b(tim packing|packing)\b/.test(text))return {intent:'change',role:'packing'};
-  return {intent:'choose',role:null};
+  return role?{intent:'change',role}:{intent:'choose',role:null};
 }
 function handleChatAiRoleRequest(request){
   if(request?.intent==='change'&&request.role&&CHAT_AI_ALLOWED_ROLES.includes(request.role)){
@@ -601,7 +606,7 @@ function isAllowedChatTopic(message){const text=normalizeChatAiText(message);ret
 async function sendChatAi(message){
   if(!supabaseClient)throw new Error('Supabase belum terhubung di browser.');
   if(!activeChatAiRole)throw new Error('Pilih role terlebih dahulu.');
-  const {data,error}=await supabaseClient.functions.invoke('training-ai',{body:{message,role:activeChatAiRole}});
+  const {data,error}=await supabaseClient.functions.invoke('training-ai',{body:{message,role:activeChatAiRole,divisi:window.LMS_DIVISI||'DLV'}});
   if(error){
     try{const response=error.context;if(response&&typeof response.json==='function'){const payload=await response.clone().json();const detail=payload?.details?.error?.message||payload?.details?.message||payload?.error;if(detail)throw new Error(detail);}}catch(detailError){if(detailError instanceof Error&&detailError.message)throw detailError;}
     throw new Error(error.message||'Edge Function training-ai gagal dipanggil.');
@@ -618,7 +623,6 @@ if(chatAiForm)chatAiForm.addEventListener('submit',async event=>{
   // Ganti role ditangani di frontend dan tidak menghabiskan token Gemini.
   const roleRequest=detectChatAiRoleRequest(message);if(roleRequest){handleChatAiRoleRequest(roleRequest);chatAiInput.focus();return;}
   if(!activeChatAiRole){addChatAiMessage('Pilih role terlebih dahulu agar aku bisa memberikan jawaban yang sesuai.');addChatAiRoleChoices('Pilih role kamu:');chatAiInput.focus();return;}
-  if(!isAllowedChatTopic(message)){addChatAiMessage('Maaf, aku hanya dapat membantu pertanyaan seputar operasional catering, packing, shipment/delivery, kurir, dan customer delivery.','ai');setChatAiStatus('Pertanyaan di luar scope training.');chatAiInput.focus();return;}
   chatAiSend.disabled=true;chatAiSend.textContent='...';setChatAiStatus('Sedang mencari jawaban...');
   try{const answer=await sendChatAi(message);addChatAiMessage(answer,'ai');setChatAiStatus('Role aktif: '+(roles[activeChatAiRole]?.name||activeChatAiRole));}
   catch(error){console.error('Chat AI error:',error);addChatAiMessage('Maaf, Chat AI sedang tidak dapat digunakan. Silakan coba lagi.','ai error');setChatAiStatus(`Koneksi Chat AI gagal: ${error?.message||'cek Edge Function training-ai di Supabase.'}`,'error');}

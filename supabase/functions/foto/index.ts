@@ -5,7 +5,7 @@
 // Aksi (POST, wajib login):
 //   unggah — { bucket, nama, mime, data(base64) } → simpan ke Drive, catat di foto_files → { path }
 //   lihat  — { bucket, path } → cek hak lihat → { url: "data:image/jpeg;base64,..." }
-//   unggah_lms — { divisi, nama, mime, data(base64) } → gambar gallery LMS (bisa dilihat lewat link) → { url }
+//   unggah_lms — { divisi, nama, mime, data(base64) } → gambar gallery / PDF modul LMS (bisa dilihat lewat link) → { url }
 //            Hanya pengelola konten LMS divisi itu (lms_kelola).
 //            Foto lama yang masih di Supabase Storage → { legacy: true } (aplikasi memakai Storage)
 // Cek koneksi (GET, buka alamat function di browser) → { ok, drive: "terhubung" }
@@ -35,7 +35,7 @@ const G_SECRET = Deno.env.get('GDRIVE_CLIENT_SECRET') ?? '';
 const G_REFRESH = Deno.env.get('GDRIVE_REFRESH_TOKEN') ?? '';
 const ROOT = 'Healthy Go - Foto';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
-const MAX: Record<string, number> = { 'foto-absen': 2 * 1024 * 1024, 'foto-reimburse': 3 * 1024 * 1024, 'lms-gallery': 5 * 1024 * 1024 };
+const MAX: Record<string, number> = { 'foto-absen': 2 * 1024 * 1024, 'foto-reimburse': 3 * 1024 * 1024, 'lms-gallery': 5 * 1024 * 1024, 'lms-modul': 15 * 1024 * 1024 };
 const MIME = ['image/jpeg', 'image/png', 'image/webp'];
 const db = createClient(URL_, SECRET, { auth: { persistSession: false, autoRefreshToken: false } });
 
@@ -143,7 +143,7 @@ async function unggah(req: Request, b: Record<string, unknown>) {
   const { data: prof } = await db.from('profiles').select('aktif').eq('id', user.id).maybeSingle();
   if (!prof?.aktif) throw new Fail(403, 'Akun tidak aktif.');
   const bucket = String(b.bucket ?? ''), mime = String(b.mime ?? 'image/jpeg');
-  if (!(bucket in MAX)) throw new Fail(400, 'Jenis foto tidak dikenal.');
+  if (!(bucket in MAX) || !bucket.startsWith('foto-')) throw new Fail(400, 'Jenis foto tidak dikenal.');
   if (!MIME.includes(mime)) throw new Fail(400, 'File harus berupa foto (JPG, PNG, atau WEBP).');
   let bytes: Uint8Array;
   try { bytes = decodeBase64(String(b.data ?? '')); } catch { throw new Fail(400, 'Data foto rusak. Ambil ulang fotonya.'); }
@@ -173,18 +173,20 @@ async function unggahLms(req: Request, b: Record<string, unknown>) {
   const sbUser = createClient(URL_, PUB, { global: { headers: { Authorization: `Bearer ${t}` } }, auth: { persistSession: false } });
   const { data: boleh } = await sbUser.rpc('lms_kelola', { p_div: divisi });
   if (boleh !== true) throw new Fail(403, 'Anda tidak punya akses mengelola LMS divisi ini.');
-  if (!MIME.includes(mime)) throw new Fail(400, 'File harus berupa gambar (JPG, PNG, atau WEBP).');
+  const pdf = mime === 'application/pdf';
+  if (!pdf && !MIME.includes(mime)) throw new Fail(400, 'File harus berupa gambar (JPG, PNG, WEBP) atau PDF.');
   let bytes: Uint8Array;
-  try { bytes = decodeBase64(String(b.data ?? '')); } catch { throw new Fail(400, 'Data gambar rusak.'); }
-  if (!bytes.length || !benarGambar(bytes, mime)) throw new Fail(400, 'File bukan gambar yang valid.');
-  if (bytes.length > MAX['lms-gallery']) throw new Fail(413, 'Gambar terlalu besar (maksimal 5 MB).');
-  const nama = String(b.nama ?? 'gambar.jpg').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
-  const parent = await folderId([ROOT, 'lms-gallery', divisi]);
+  try { bytes = decodeBase64(String(b.data ?? '')); } catch { throw new Fail(400, 'Data file rusak.'); }
+  const benar = pdf ? (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) : benarGambar(bytes, mime);
+  if (!bytes.length || !benar) throw new Fail(400, pdf ? 'File bukan PDF yang valid.' : 'File bukan gambar yang valid.');
+  if (bytes.length > MAX[pdf ? 'lms-modul' : 'lms-gallery']) throw new Fail(413, pdf ? 'PDF terlalu besar (maksimal 15 MB). Kompres atau pecah per bab.' : 'Gambar terlalu besar (maksimal 5 MB).');
+  const nama = String(b.nama ?? (pdf ? 'modul.pdf' : 'gambar.jpg')).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
+  const parent = await folderId([ROOT, pdf ? 'lms-modul' : 'lms-gallery', divisi]);
   const id = await simpanFile(`${Date.now()}_${nama}`, mime, bytes, parent);
   await drive(`https://www.googleapis.com/drive/v3/files/${id}/permissions`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'reader', type: 'anyone' }),
   });
-  return { url: `https://drive.google.com/thumbnail?id=${id}&sz=w1600` };
+  return { url: pdf ? `https://drive.google.com/file/d/${id}/view` : `https://drive.google.com/thumbnail?id=${id}&sz=w1600` };
 }
 
 async function lihat(req: Request, b: Record<string, unknown>) {

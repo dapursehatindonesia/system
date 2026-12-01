@@ -61,7 +61,7 @@
     s.src = src; s.onload = ok; s.onerror = () => fail(new Error('Gagal memuat ' + src));
     document.body.appendChild(s);
   });
-  await load('script.js?v=20261201');
+  await load('script.js?v=20261202');
   await load('ui.js?v=20261201');
 
   // ---------- 4. Nama & role otomatis ----------
