@@ -20,6 +20,8 @@
  *      FN_URL     = https://ewifylbguovldvebgwzy.supabase.co/functions/v1/sync-sheet
  * 4. Jalankan "cekKonfigurasi" → izinkan akses → lihat Execution log.
  * 5. Jalankan "pasangJadwal" → sync otomatis setiap hari jam 01.00.
+ *    Sync yang lebih lama dari ±4 menit otomatis dilanjutkan sendiri (trigger "lanjutkanSync").
+ *    Cache SLA disimpan di folder Drive "HG SLA cache" — boleh dihapus, akan dibuat ulang.
  * 6. Deploy → Web app (Execute as: Me, Anyone) → URL-nya = secret APPS_SCRIPT_URL di Supabase.
  * Akun yang menjalankan script harus bisa membuka SEMUA spreadsheet & folder di CONFIG.
  * =====================================================================
@@ -91,8 +93,8 @@ function onOpen() {
     .addItem('Sinkronkan penuh (semua baris)', 'syncPenuh')
     .addToUi();
 }
-function syncNormal() { return syncSemua_('normal', null); }
-function syncPenuh() { return syncSemua_('penuh', null); }
+function syncNormal() { return mulaiSync_('normal', null); }
+function syncPenuh() { return mulaiSync_('penuh', null); }
 
 /** Jadwal harian jam 01.00 (jalankan SEKALI). */
 function pasangJadwal() {
@@ -110,16 +112,16 @@ function doPost(e) {
     const props = PropertiesService.getScriptProperties();
     props.setProperty('ANTRIAN_MODE', b.mode === 'penuh' ? 'penuh' : 'normal');
     props.setProperty('ANTRIAN_OLEH', b.oleh || '');
-    ScriptApp.newTrigger('jalankanAntrian_').timeBased().after(1000).create();
+    ScriptApp.newTrigger('jalankanAntrian').timeBased().after(1000).create();
     return out_({ ok: true });
   } catch (err) {
     return out_({ ok: false, error: String(err) });
   }
 }
-function jalankanAntrian_() {
-  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'jalankanAntrian_').forEach(t => ScriptApp.deleteTrigger(t));
+function jalankanAntrian() {
+  hapusTrigger_('jalankanAntrian'); hapusTrigger_('jalankanAntrian_');
   const props = PropertiesService.getScriptProperties();
-  syncSemua_(props.getProperty('ANTRIAN_MODE') || 'normal', props.getProperty('ANTRIAN_OLEH') || null);
+  mulaiSync_(props.getProperty('ANTRIAN_MODE') || 'normal', props.getProperty('ANTRIAN_OLEH') || null);
 }
 function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 
@@ -143,11 +145,52 @@ function cekKonfigurasi() {
 // ---------------------------------------------------------------------
 // INTI
 // ---------------------------------------------------------------------
-function syncSemua_(mode, oleh) {
+// Apps Script dibatasi 6 menit per eksekusi. Sync dibagi 3 langkah (Complaint → SLA → Cost);
+// kalau waktu hampir habis, posisi disimpan lalu dilanjutkan otomatis 1 menit kemudian.
+const BATAS_MS = 4 * 60 * 1000;
+const LANGKAH = ['Complaint', 'SLA', 'Cost'];
+
+function mulaiSync_(mode, oleh) {
+  hapusTrigger_('lanjutkanSync');
+  PropertiesService.getScriptProperties().setProperty('SYNC_STATE', JSON.stringify({ mode, oleh, langkah: 0, ke: 1 }));
+  jalankanSync_();
+}
+/** Dipanggil otomatis oleh trigger untuk melanjutkan sync yang belum selesai. */
+function lanjutkanSync() { hapusTrigger_('lanjutkanSync'); jalankanSync_(); }
+
+function jalankanSync_() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) { Logger.log('Sync lain sedang berjalan.'); return; }
-  try { Object.keys(CONFIG.SUMBER).forEach(nama => syncSatu_(nama, mode, oleh)); }
-  finally { lock.releaseLock(); }
+  const props = PropertiesService.getScriptProperties(), t0 = Date.now();
+  try {
+    const st = JSON.parse(props.getProperty('SYNC_STATE') || 'null');
+    if (!st) { Logger.log('Tidak ada sync yang perlu dilanjutkan.'); return; }
+    while (st.langkah < LANGKAH.length) {
+      const nama = LANGKAH[st.langkah];
+      // Cost butuh waktu ±2 menit: mulai di eksekusi baru kalau sisa waktu tidak cukup
+      if (nama === 'Cost' && Date.now() - t0 > 90 * 1000) return jeda_(st, 'Cost dikirim di eksekusi berikutnya');
+      if (nama === 'SLA') {
+        if (!CONFIG.SLA_RAW_BATCH.aktif) { st.langkah++; continue; }
+        const { dari, sampai } = rentang_('Cost', st.mode, Session.getScriptTimeZone());
+        const r = siapkanSla_(st.mode, dari, sampai, Session.getScriptTimeZone(), t0 + BATAS_MS);
+        if (!r.selesai) return jeda_(st, `SLA: ${r.baru} file baru diproses, ${r.sisa} file lagi`);
+        Logger.log(`SLA siap: ${r.file} file (${r.baru} diproses ulang, sisanya dari cache).`);
+      } else syncSatu_(nama, st.mode, st.oleh);
+      st.langkah++;
+      props.setProperty('SYNC_STATE', JSON.stringify(st));
+    }
+    props.deleteProperty('SYNC_STATE');
+    Logger.log(`Sync ${st.mode} SELESAI${st.ke > 1 ? ` (dalam ${st.ke} eksekusi)` : ''}.`);
+  } finally { lock.releaseLock(); }
+}
+function jeda_(st, pesan) {
+  st.ke = (st.ke || 1) + 1;
+  PropertiesService.getScriptProperties().setProperty('SYNC_STATE', JSON.stringify(st));
+  ScriptApp.newTrigger('lanjutkanSync').timeBased().after(60 * 1000).create();
+  Logger.log(`${pesan}. Dilanjutkan otomatis ±1 menit lagi (eksekusi ke-${st.ke}) — tidak perlu menjalankan apa pun.`);
+}
+function hapusTrigger_(fn) {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === fn).forEach(t => ScriptApp.deleteTrigger(t));
 }
 
 function syncSatu_(nama, mode, oleh) {
@@ -259,52 +302,102 @@ function bacaBagian_(nama, bag, tz, dari, sampai) {
 }
 
 /**
- * Isi Late delivery & Max Time setiap baris Cost dari tab "sla" file Raw Batch bulanan.
- * Late = jumlah Box Terlambat; Max Time = rata-rata Time Delivery (00:00 diabaikan).
- * Baris yang tidak ditemukan di Raw Batch tetap memakai nilai dari sheet Cost.
+ * SLA dari tab "sla" file Raw Batch bulanan.
+ * Hasil setiap file disimpan sebagai cache (folder Drive "HG SLA cache"), jadi file yang
+ * tidak berubah tidak dibaca ulang. Late = jumlah Box Terlambat; Max Time = rata-rata jam selesai.
  */
-function isiSla_(rows, mode, dari, sampai, tz) {
-  const C = CONFIG.SLA_RAW_BATCH, peta = {};
+function daftarSla_(mode, dari, sampai, tz) {
+  const C = CONFIG.SLA_RAW_BATCH, out = [];
   const bulanMin = mode === 'penuh' ? '0000-00' : Utilities.formatDate(new Date(new Date(dari).getFullYear(), new Date(dari).getMonth() - 1, 1), tz, 'yyyy-MM');
   const bulanMax = sampai.slice(0, 7);
-  let file = 0;
   C.folder.forEach(f => {
-    const it = DriveApp.getFolderById(f.id).getFiles();
+    const it = DriveApp.getFolderById(f.id).getFilesByType(MimeType.GOOGLE_SHEETS);
     while (it.hasNext()) {
       const fl = it.next(), m = fl.getName().match(f.pola);
-      if (!m || fl.getMimeType() !== MimeType.GOOGLE_SHEETS) continue;
+      if (!m) continue;
       const bln = '20' + m[1] + '-' + m[2];
       if (bln < bulanMin || bln > bulanMax) continue;
-      const ss = SpreadsheetApp.openById(fl.getId());
-      const sh = ss.getSheets().find(s => n_(s.getName()) === n_(C.sheet));
-      if (!sh || sh.getLastRow() < 2) continue;
-      file++;
-      const lastCol = sh.getLastColumn(), head = sh.getRange(1, 1, 1, lastCol).getDisplayValues()[0].map(n_);
-      const ix = {};
-      Object.entries(C.kolom).forEach(([k, alias]) => { ix[k] = -1; for (const a of alias) { const i = head.indexOf(n_(a)); if (i >= 0) { ix[k] = i; break; } } });
-      const kurang = C.wajib.filter(k => ix[k] < 0);
-      if (kurang.length) { Logger.log(`SLA: "${fl.getName()}" dilewati — kolom ${kurang.join(', ')} tidak ditemukan (judul baris 1: ${head.filter(Boolean).slice(0, 8).join(' | ') || 'kosong/error'}).`); continue; }
-      const lebar = Math.max(...Object.values(ix)) + 1;
-      sh.getRange(2, 1, sh.getLastRow() - 1, lebar).getDisplayValues().forEach(r => {
-        const b = batch_(r[ix.batch]);
-        let nama = teks_(r[ix.nama]);
-        const area = ix.area >= 0 ? teks_(r[ix.area]) : '';
-        // Format nasional lama: "BaliBagus Sanjaya" → "Bagus Sanjaya"
-        if (area && nama.length > area.length && nama.toLowerCase().startsWith(area.toLowerCase())) nama = nama.slice(area.length).trim();
-        const nm = n_(nama);
-        if (!b || !nm || /^#/.test(b)) return;
-        const k = [f.wilayah, m[1], b, nm].join('|'), p = peta[k] || (peta[k] = { late: 0, t: [], hari: {} });
-        p.late += angka_(r[ix.terlambat]);
-        const s = detik_(r[ix.waktu]); if (!(s > 0)) return;
-        if (ix.tanggal >= 0 && teks_(r[ix.tanggal])) {
-          // Format lama: per tanggal + sesi + mode → ambil jam paling akhir per hari
-          const d = teks_(r[ix.tanggal]); p.hari[d] = Math.max(p.hari[d] || 0, s);
-        } else p.t.push(s);
-      });
+      out.push({ fl, wilayah: f.wilayah, yy: m[1], bln });
     }
   });
-  // Rata-rata = rata-rata jam selesai per hari (format lama) / per baris (format baru)
-  Object.values(peta).forEach(p => { p.t = p.t.concat(Object.values(p.hari)); });
+  return out.sort((x, y) => x.bln < y.bln ? 1 : -1);   // bulan terbaru dulu
+}
+
+function folderCache_() {
+  const it = DriveApp.getFoldersByName('HG SLA cache');
+  return it.hasNext() ? it.next() : DriveApp.createFolder('HG SLA cache');
+}
+function bacaCache_(folder, id, versi) {
+  const it = folder.getFilesByName(id + '.json');
+  if (!it.hasNext()) return null;
+  try { const c = JSON.parse(it.next().getBlob().getDataAsString()); return c.v === versi ? c : null; } catch (_) { return null; }
+}
+function tulisCache_(folder, id, isi) {
+  const it = folder.getFilesByName(id + '.json'), json = JSON.stringify(isi);
+  if (it.hasNext()) it.next().setContent(json); else folder.createFile(id + '.json', json, MimeType.PLAIN_TEXT);
+}
+
+/** Pastikan semua file Raw Batch sudah punya cache terbaru. Berhenti kalau melewati batasWaktu. */
+function siapkanSla_(mode, dari, sampai, tz, batasWaktu) {
+  const daftar = daftarSla_(mode, dari, sampai, tz), folder = folderCache_(), hasil = [];
+  let baru = 0;
+  for (let i = 0; i < daftar.length; i++) {
+    const d = daftar[i], versi = d.fl.getLastUpdated().getTime() + ':' + CACHE_VERSI;
+    let c = bacaCache_(folder, d.fl.getId(), versi);
+    if (!c) {
+      if (Date.now() > batasWaktu) return { selesai: false, baru, sisa: daftar.length - i };
+      c = Object.assign({ v: versi, nama: d.fl.getName(), wilayah: d.wilayah, yy: d.yy }, slaSatuFile_(d.fl));
+      tulisCache_(folder, d.fl.getId(), c);
+      baru++;
+    }
+    if (c.dilewati) Logger.log(`SLA: "${c.nama}" dilewati — ${c.dilewati}`);
+    hasil.push(c);
+  }
+  return { selesai: true, baru, file: hasil.length, hasil };
+}
+const CACHE_VERSI = 2;   // naikkan kalau cara hitung SLA diubah → semua file dibaca ulang
+
+/** Baca satu file Raw Batch → { peta: { "batch|nama": [late, [detik,...]] } } atau { dilewati } */
+function slaSatuFile_(fl) {
+  const C = CONFIG.SLA_RAW_BATCH;
+  const sh = SpreadsheetApp.openById(fl.getId()).getSheets().find(s => n_(s.getName()) === n_(C.sheet));
+  if (!sh || sh.getLastRow() < 2) return { dilewati: `tab "${C.sheet}" tidak ada / kosong.` };
+  const head = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0].map(n_), ix = {};
+  Object.entries(C.kolom).forEach(([k, alias]) => { ix[k] = -1; for (const a of alias) { const i = head.indexOf(n_(a)); if (i >= 0) { ix[k] = i; break; } } });
+  const kurang = C.wajib.filter(k => ix[k] < 0);
+  if (kurang.length) return { dilewati: `kolom ${kurang.join(', ')} tidak ditemukan (judul baris 1: ${head.filter(Boolean).slice(0, 8).join(' | ') || 'kosong/error'}).` };
+  const lebar = Math.max(...Object.values(ix)) + 1, tmp = {};
+  sh.getRange(2, 1, sh.getLastRow() - 1, lebar).getDisplayValues().forEach(r => {
+    const b = batch_(r[ix.batch]);
+    let nama = teks_(r[ix.nama]);
+    const area = ix.area >= 0 ? teks_(r[ix.area]) : '';
+    // Format nasional lama: "BaliBagus Sanjaya" → "Bagus Sanjaya"
+    if (area && nama.length > area.length && nama.toLowerCase().startsWith(area.toLowerCase())) nama = nama.slice(area.length).trim();
+    const nm = n_(nama);
+    if (!b || !nm || /^#/.test(b)) return;
+    const k = b + '|' + nm, p = tmp[k] || (tmp[k] = { late: 0, t: [], hari: {} });
+    p.late += angka_(r[ix.terlambat]);
+    const s = detik_(r[ix.waktu]); if (!(s > 0)) return;
+    if (ix.tanggal >= 0 && teks_(r[ix.tanggal])) {
+      // Format lama: per tanggal + sesi + mode → ambil jam paling akhir per hari
+      const d = teks_(r[ix.tanggal]); p.hari[d] = Math.max(p.hari[d] || 0, s);
+    } else p.t.push(s);
+  });
+  const peta = {};
+  Object.entries(tmp).forEach(([k, p]) => { peta[k] = [p.late, p.t.concat(Object.values(p.hari)).map(Math.round)]; });
+  return { peta };
+}
+
+/** Isi Late delivery & Max Time setiap baris Cost. Baris yang tidak ada di Raw Batch tetap memakai nilai sheet Cost. */
+function isiSla_(rows, mode, dari, sampai, tz) {
+  const r = siapkanSla_(mode, dari, sampai, tz, Infinity), peta = {};
+  r.hasil.forEach(c => {
+    if (!c.peta) return;
+    Object.entries(c.peta).forEach(([k, [late, t]]) => {
+      const key = [c.wilayah, c.yy, k].join('|'), p = peta[key] || (peta[key] = { late: 0, t: [] });
+      p.late += late; p.t = p.t.concat(t);
+    });
+  });
   let cocok = 0;
   rows.forEach(o => {
     const p = peta[[o._w, o.bulan.slice(2, 4), o.batch, n_(o.nama)].join('|')];
@@ -313,7 +406,7 @@ function isiSla_(rows, mode, dari, sampai, tz) {
     o.late_delivery = p.late;
     o.max_time = p.t.length ? hms_(p.t.reduce((a, x) => a + x, 0) / p.t.length) : null;
   });
-  return `${file} file dibaca, ${cocok} baris cost terisi dari Raw Batch`;
+  return `${r.file} file dibaca, ${cocok} baris cost terisi dari Raw Batch`;
 }
 
 // ---------------------------------------------------------------------
