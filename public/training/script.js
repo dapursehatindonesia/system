@@ -430,7 +430,8 @@ async function submitRefreshment(){
       role:roleName(refreshmentRole.value),
       color_code:refreshmentColorCode.value.trim(),
       score,
-      total_question:totalQuestions
+      total_question:totalQuestions,
+      division_id:window.LMS_DIVISI
     };
 
     const {error}=await supabaseClient.from('refreshment_results').insert(payload);
@@ -662,7 +663,7 @@ async function loadQna(){
   qnaList.innerHTML='<div class="loading-state">Memuat pertanyaan...</div>';
 
   const [questionsRes,answersRes]=await Promise.all([
-    supabaseClient.from('questions').select('id,name,role,question,status,created_at').order('created_at',{ascending:false}),
+    supabaseClient.from('questions').select('id,name,role,question,status,created_at').eq('division_id',window.LMS_DIVISI).order('created_at',{ascending:false}),
     supabaseClient.from('answers').select('id,question_id,answer,answered_by,created_at').order('created_at',{ascending:false})
   ]);
 
@@ -764,7 +765,8 @@ async function submitQna(){
     name,
     role:roleName(role),
     question,
-    status:'open'
+    status:'open',
+    division_id:window.LMS_DIVISI
   });
 
   qnaSubmitBtn.disabled=false;

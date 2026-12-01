@@ -198,7 +198,7 @@ body::before{background:var(--hg-deep)}
   <aside class="side" id="side" aria-label="Menu utama">
     <div class="brand"><img class="brand-logo" src="/shared/logo-putih.png" alt="Healthy Go"><div><b>Management Delivery</b><small>Healthy Go</small></div></div>
     <nav class="nav" id="nav"></nav>
-    <div class="side-foot"><div class="me" id="meBox"></div><a href="/delivery/training/">Buka Training (LMS)</a><a href="/?portal=1">Kembali ke portal</a><a href="#" id="logoutLink">Keluar</a></div>
+    <div class="side-foot"><div class="me" id="meBox"></div><a href="/training/?d=DLV">Buka Training (LMS)</a><a href="/?portal=1">Kembali ke portal</a><a href="#" id="logoutLink">Keluar</a></div>
   </aside>
   <div class="scrim" id="scrim"></div>
   <main><div class="top"><button class="menu-btn" id="menuBtn" aria-label="Buka menu">☰</button><h1 id="pageTitle">Management Delivery</h1></div><div id="view"><div class="card empty">Memuat…</div></div></main>
@@ -891,7 +891,7 @@ let QTab = 'open';
 async function pageTanya(v) {
   v.innerHTML = '<div class="card empty">Memuat pertanyaan…</div>';
   const [qs, ans] = await Promise.all([
-    fetchAll(() => sb.from('questions').select('id,name,role,question,status,created_at').order('created_at', { ascending: false })),
+    fetchAll(() => sb.from('questions').select('id,name,role,question,status,created_at').eq('division_id', 'DLV').order('created_at', { ascending: false })),
     fetchAll(() => sb.from('answers').select('id,question_id,answer,answered_by,created_at').order('created_at'))
   ]);
   const byQ = {}; ans.forEach(a => (byQ[a.question_id] = byQ[a.question_id] || []).push(a));

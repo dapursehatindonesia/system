@@ -635,7 +635,7 @@ function pageMaster(v) {
       $('#apSave').onclick = () => run($('#apSave'), async () => {
         const row = { nama: $('#apNama').value.trim(), division_id: $('#apDiv').value || null, url: $('#apUrl').value.trim(), urutan: Number($('#apUrut').value) || 100, aktif: $('#apAkt').value === '1' };
         if (!row.nama) throw new Error('Nama aplikasi wajib diisi.');
-        if (!/^\/[a-z0-9\/-]*$/.test(row.url)) throw new Error('URL diawali "/" dan hanya huruf kecil, angka, strip. Contoh: /kitchen/stok');
+        if (!/^\/[a-z0-9\/_-]*(\?[A-Za-z0-9=&_-]*)?$/.test(row.url)) throw new Error('URL diawali "/" dan hanya huruf kecil, angka, strip. Contoh: /kitchen/stok atau /training/?d=KTN');
         if (id === 'backoffice' && !row.aktif) throw new Error('Backoffice tidak bisa dinonaktifkan.');
         let error;
         if (id) ({ error } = await sb.from('apps').update(row).eq('id', id));
@@ -947,15 +947,254 @@ async function pageLapAbsensi(v) {
   });
 }
 
+/* =====================================================================
+   LMS — kelola konten training semua divisi (role, modul, gallery, cases, quiz, refreshment)
+   Konten disimpan per divisi di tabel lms_*; aplikasi LMS (/training/?d=KODE) membacanya langsung.
+   ===================================================================== */
+const LMS = { div: '', pusat: false, list: [], roles: [], filterRole: '', q: '' };
+const LMS_ENT = {
+  role: { table: 'lms_roles', nama: 'role', roleKolom: false,
+    fields: [
+      { k: 'kode', l: 'Kode', hint: 'huruf kecil, mis. kurir, cook, helper', req: true },
+      { k: 'nama', l: 'Nama tampil', req: true, ph: 'KURIR' },
+      { k: 'deskripsi', l: 'Deskripsi singkat', ph: 'Tepat • Cepat • Aman' },
+      { k: 'warna', l: 'Warna', type: 'color', def: '#08775c' }, { k: 'bg', l: 'Warna latar', type: 'color', def: '#e5f5ed' },
+      { k: 'jabatan', l: 'Jabatan yang otomatis memakai role ini', type: 'jabatan', full: true },
+      { k: 'urutan', l: 'Urutan', type: 'number', def: 0 }, { k: 'aktif', l: 'Status', type: 'bool', def: true }],
+    cols: r => [{ key: 'nama', label: 'Role', render: x => `<span class="chip" style="background:${esc(x.bg)};color:${esc(x.warna)}">${esc(x.nama)}</span><br><span class="small muted">${esc(x.kode)}</span>` },
+      { key: 'deskripsi', label: 'Deskripsi' }, { key: 'jabatan', label: 'Jabatan otomatis', sort: x => (x.jabatan || []).length, render: x => (x.jabatan || []).map(j => esc(pos(j).nama || j)).join(', ') || '—' }] },
+  modul: { table: 'lms_modules', nama: 'modul',
+    fields: [{ k: 'role_kode', l: 'Role', type: 'role', req: true }, { k: 'judul', l: 'Judul', req: true, full: true },
+      { k: 'deskripsi', l: 'Deskripsi', type: 'textarea', full: true },
+      { k: 'url', l: 'Link materi', type: 'url', req: true, full: true, hint: 'Link Google Drive / PDF / video. Pastikan bisa dibuka peserta.' },
+      { k: 'urutan', l: 'Urutan', type: 'number', def: 0 }, { k: 'aktif', l: 'Status', type: 'bool', def: true }],
+    cols: () => [{ key: 'judul', label: 'Judul', render: x => `<b>${esc(x.judul)}</b><br><span class="small muted">${esc(x.deskripsi || '')}</span>` }, { key: 'url', label: 'Link', render: x => `<a href="${esc(x.url)}" target="_blank" rel="noopener">Buka</a>` }] },
+  gallery: { table: 'lms_gallery', nama: 'gallery', roleKolom: false,
+    fields: [{ k: 'kategori', l: 'Kategori', req: true, type: 'kategori', ph: 'Top Kurir of the Month' }, { k: 'judul', l: 'Judul', req: true },
+      { k: 'periode', l: 'Periode / label', ph: 'Oktober 2026' }, { k: 'nama', l: 'Nama', ph: 'Nama orang / tim' },
+      { k: 'subjudul', l: 'Keterangan', type: 'textarea', full: true }, { k: 'gambar', l: 'Gambar', type: 'gambar', req: true, full: true },
+      { k: 'urutan', l: 'Urutan', type: 'number', def: 0 }, { k: 'aktif', l: 'Status', type: 'bool', def: true }],
+    cols: () => [{ key: 'gambar', label: 'Gambar', sort: () => 0, render: x => `<img src="${esc(x.gambar)}" alt="" style="width:72px;height:54px;object-fit:cover;border-radius:8px;border:1px solid var(--line)">` },
+      { key: 'kategori', label: 'Kategori' }, { key: 'judul', label: 'Judul', render: x => `<b>${esc(x.judul)}</b><br><span class="small muted">${esc([x.periode, x.nama].filter(Boolean).join(' · '))}</span>` }] },
+  mingguan: { table: 'lms_weekly_cases', nama: 'case mingguan',
+    fields: [{ k: 'role_kode', l: 'Role', type: 'role', req: true }, { k: 'minggu', l: 'Minggu / tanggal', ph: '5–11 Oktober 2026' },
+      { k: 'judul', l: 'Judul', req: true, full: true }, { k: 'situasi', l: 'Situasi', type: 'textarea', full: true },
+      { k: 'penjelasan', l: 'Penjelasan', type: 'textarea', full: true }, { k: 'solusi', l: 'Solusi', type: 'textarea', full: true },
+      { k: 'urutan', l: 'Urutan', type: 'number', def: 0 }, { k: 'aktif', l: 'Status', type: 'bool', def: true, hint: 'Nonaktifkan case minggu lalu supaya tidak tampil lagi.' }],
+    cols: () => [{ key: 'minggu', label: 'Minggu' }, { key: 'judul', label: 'Judul', render: x => `<b>${esc(x.judul)}</b><br><span class="small muted">${esc((x.situasi || '').slice(0, 90))}</span>` }] },
+  cases: { table: 'lms_cases', nama: 'studi kasus',
+    fields: [{ k: 'role_kode', l: 'Role', type: 'role', req: true }, { k: 'kode', l: 'Kode', ph: 'CASE 01' },
+      { k: 'judul', l: 'Judul', req: true, full: true }, { k: 'situasi', l: 'Situasi', type: 'textarea', full: true },
+      { k: 'penjelasan', l: 'Penjelasan', type: 'textarea', full: true }, { k: 'solusi', l: 'Solusi', type: 'textarea', full: true },
+      { k: 'urutan', l: 'Urutan', type: 'number', def: 0 }, { k: 'aktif', l: 'Status', type: 'bool', def: true }],
+    cols: () => [{ key: 'kode', label: 'Kode' }, { key: 'judul', label: 'Judul', render: x => `<b>${esc(x.judul)}</b><br><span class="small muted">${esc((x.situasi || '').slice(0, 90))}</span>` }] },
+  quiz: { table: 'lms_quiz', nama: 'soal kuis', soal: true,
+    fields: [{ k: 'role_kode', l: 'Role', type: 'role', req: true }, { k: 'pertanyaan', l: 'Pertanyaan', type: 'textarea', req: true, full: true },
+      { k: 'opsi', l: 'Pilihan jawaban (satu per baris, 2–8 pilihan)', type: 'opsi', req: true, full: true },
+      { k: 'jawaban', l: 'Jawaban benar', type: 'jawaban', req: true }, { k: 'penjelasan', l: 'Penjelasan (tampil setelah menjawab)', type: 'textarea', full: true },
+      { k: 'urutan', l: 'Urutan', type: 'number', def: 0 }, { k: 'aktif', l: 'Status', type: 'bool', def: true }],
+    cols: () => [{ key: 'pertanyaan', label: 'Pertanyaan', wrap: true, render: x => `<b>${esc(x.pertanyaan)}</b><br><span class="small muted">✓ ${esc(x.opsi[x.jawaban] || '')}</span>` }, { key: 'opsi', label: 'Pilihan', num: true, sort: x => x.opsi.length, render: x => x.opsi.length }] },
+  refreshment: { table: 'lms_refreshment', nama: 'soal refreshment', soal: true,
+    fields: [{ k: 'role_kode', l: 'Role', type: 'role', req: true }, { k: 'pertanyaan', l: 'Pertanyaan', type: 'textarea', req: true, full: true },
+      { k: 'opsi', l: 'Pilihan jawaban (satu per baris, 2–8 pilihan)', type: 'opsi', req: true, full: true },
+      { k: 'jawaban', l: 'Jawaban benar', type: 'jawaban', req: true },
+      { k: 'urutan', l: 'Urutan', type: 'number', def: 0 }, { k: 'aktif', l: 'Status', type: 'bool', def: true }],
+    cols: () => [{ key: 'pertanyaan', label: 'Pertanyaan', wrap: true, render: x => `<b>${esc(x.pertanyaan)}</b><br><span class="small muted">✓ ${esc(x.opsi[x.jawaban] || '')}</span>` }, { key: 'opsi', label: 'Pilihan', num: true, sort: x => x.opsi.length, render: x => x.opsi.length }] }
+};
+
+async function lmsMuat() {
+  if (!LMS.cekPusat) { LMS.pusat = !!(await q(sb.rpc('admin_pusat'))); LMS.cekPusat = true; }
+  LMS.list = await q(sb.from('lms_divisi').select('*').order('judul'));
+  const boleh = LMS.list.filter(d => LMS.pusat || d.division_id === ME.division_id);
+  if (!boleh.some(d => d.division_id === LMS.div)) LMS.div = (boleh.find(d => d.division_id === ME.division_id) || boleh[0] || {}).division_id || '';
+  LMS.roles = LMS.div ? await q(sb.from('lms_roles').select('*').eq('division_id', LMS.div).order('urutan')) : [];
+  return boleh;
+}
+function lmsPilihDivisi(boleh, after) {
+  if (!boleh.length) return '';
+  return `<div class="card" style="padding:14px 18px"><div class="row"><label class="f"><span>Divisi</span><select id="lmsDiv">${boleh.map(d => opt(d.division_id, d.judul + (d.aktif ? '' : ' (nonaktif)'), LMS.div)).join('')}</select></label>
+    <a class="btn-soft" style="align-self:flex-end;padding:9px 14px;border-radius:10px;text-decoration:none;font-weight:700;color:var(--hg)" href="/training/?d=${esc(LMS.div)}" target="_blank" rel="noopener">Buka LMS ${esc((LMS.list.find(d => d.division_id === LMS.div) || {}).judul || '')} ↗</a></div></div>`;
+}
+const roleNama = k => (LMS.roles.find(r => r.kode === k) || {}).nama || k;
+
+/** Halaman daftar + tambah/ubah/hapus untuk satu jenis konten. */
+function lmsHalaman(jenis) {
+  return async v => {
+    const E = LMS_ENT[jenis];
+    const boleh = await lmsMuat();
+    if (!LMS.div) { v.innerHTML = `<div class="card empty">Belum ada divisi dengan LMS. ${LMS.pusat ? 'Aktifkan di tab <a href="#lms/divisi">Divisi</a>.' : 'Hubungi admin pusat.'}</div>`; return; }
+    if (E.roleKolom !== false && !LMS.roles.length) { v.innerHTML = lmsPilihDivisi(boleh) + '<div class="card empty">Belum ada role untuk divisi ini. Tambahkan dulu di tab <a href="#lms/role">Role</a>.</div>'; bindDiv(v, jenis); return; }
+    let qy = sb.from(E.table).select('*').eq('division_id', LMS.div).order('urutan');
+    const rows = await fetchAll(() => jenis === 'role' ? qy : qy.order('created_at'));
+    if (LMS.filterRole && !LMS.roles.some(r => r.kode === LMS.filterRole)) LMS.filterRole = '';
+    const tampil = rows.filter(r => (E.roleKolom === false || !LMS.filterRole || r.role_kode === LMS.filterRole) && (!LMS.q || JSON.stringify(r).toLowerCase().includes(LMS.q.toLowerCase())));
+    const cols = [
+      ...(E.roleKolom === false ? [] : [{ key: 'role_kode', label: 'Role', render: x => esc(roleNama(x.role_kode)) }]),
+      ...E.cols(), { key: 'urutan', label: 'Urutan', num: true },
+      { key: 'aktif', label: 'Status', sort: x => x.aktif ? 1 : 0, render: x => x.aktif ? '<span class="chip c-ok">Aktif</span>' : '<span class="chip c-mute">Nonaktif</span>' },
+      { key: 'aksi', label: '', sort: () => 0, render: x => `<span class="row" style="flex-wrap:nowrap;gap:6px"><button class="btn-soft btn-sm" data-ed="${esc(x.id || x.kode)}">Ubah</button><button class="btn-sm" data-dup="${esc(x.id || x.kode)}">Salin</button><button class="btn-sm btn-danger" data-del="${esc(x.id || x.kode)}">Hapus</button></span>` }];
+    const div0 = LMS.list.find(d => d.division_id === LMS.div) || {};
+    v.innerHTML = lmsPilihDivisi(boleh) + `<div class="card"><div class="row" style="justify-content:space-between;margin-bottom:12px">
+      <div class="row">${E.roleKolom === false ? '' : `<label class="f"><span>Role</span><select id="lmsRole"><option value="">Semua role</option>${LMS.roles.map(r => opt(r.kode, r.nama, LMS.filterRole)).join('')}</select></label>`}
+      <label class="f"><span>Cari</span><input id="lmsQ" value="${esc(LMS.q)}" placeholder="Cari ${esc(E.nama)}"></label></div>
+      <button class="btn-primary" id="lmsAdd">Tambah ${esc(E.nama)}</button></div>
+      ${jenis === 'refreshment' ? `<div class="note" style="margin-bottom:12px">Periode refreshment: <b>${div0.refreshment_tanggal ? fmtDate(div0.refreshment_tanggal) : 'belum diatur'}</b>. Hasil peserta disimpan dengan tanggal ini. Ganti di tab <a href="#lms/divisi">Divisi</a> setiap kali soal refreshment diganti.</div>` : ''}
+      <p class="sub" style="margin:0 0 8px">${tampil.length} ${esc(E.nama)}${E.roleKolom === false ? '' : LMS.filterRole ? ' untuk role ' + esc(roleNama(LMS.filterRole)) : ''}. Urutan kecil tampil lebih dulu.</p>
+      ${dataTable('lms-' + jenis, cols, tampil, { sortKey: 'urutan', pageSize: 50, empty: 'Belum ada ' + E.nama + '.' })}</div>`;
+    bindDataTable(v, 'lms-' + jenis, () => lmsHalaman(jenis)(v));
+    bindDiv(v, jenis);
+    const r = $('#lmsRole'); if (r) r.onchange = e => { LMS.filterRole = e.target.value; lmsHalaman(jenis)(v); };
+    $('#lmsQ').onchange = e => { LMS.q = e.target.value.trim(); lmsHalaman(jenis)(v); };
+    const cari = k => rows.find(x => (x.id || x.kode) === k);
+    $('#lmsAdd').onclick = () => lmsForm(jenis, null, () => lmsHalaman(jenis)(v));
+    v.querySelectorAll('[data-ed]').forEach(b => b.onclick = () => lmsForm(jenis, cari(b.dataset.ed), () => lmsHalaman(jenis)(v)));
+    v.querySelectorAll('[data-dup]').forEach(b => b.onclick = () => { const x = { ...cari(b.dataset.dup) }; delete x.id; if (jenis === 'role') x.kode = ''; else x.judul = x.judul ? x.judul + ' (salinan)' : x.judul; lmsForm(jenis, x, () => lmsHalaman(jenis)(v), true); });
+    v.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+      const x = cari(b.dataset.del); if (!confirm(`Hapus ${E.nama} "${x.judul || x.nama || x.pertanyaan.slice(0, 60)}"?`)) return;
+      run(b, async () => {
+        let qd = sb.from(E.table).delete().eq('division_id', LMS.div);
+        qd = jenis === 'role' ? qd.eq('kode', x.kode) : qd.eq('id', x.id);
+        const { error } = await qd;
+        if (error) throw new Error(/foreign key|violates/i.test(error.message) ? 'Role ini masih dipakai modul/case/quiz/refreshment. Pindahkan atau hapus kontennya dulu, atau nonaktifkan role-nya.' : error.message);
+        toast(E.nama[0].toUpperCase() + E.nama.slice(1) + ' dihapus.'); lmsHalaman(jenis)(v);
+      });
+    });
+  };
+}
+function bindDiv(v, jenis) { const s = v.querySelector('#lmsDiv'); if (s) s.onchange = e => { LMS.div = e.target.value; LMS.filterRole = ''; render(); }; }
+
+const kompres = (file, maks = 1600) => new Promise((ok, gagal) => {
+  const img = new Image(), u = URL.createObjectURL(file);
+  img.onload = () => { const s = Math.min(1, maks / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u); c.toBlob(b => b ? ok(b) : gagal(new Error('Gagal memproses gambar.')), 'image/jpeg', .85); };
+  img.onerror = () => gagal(new Error('File bukan gambar.')); img.src = u;
+});
+const keB64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => no(new Error('Gagal membaca gambar.')); r.readAsDataURL(blob); });
+
+function lmsForm(jenis, x, after, salinan) {
+  const E = LMS_ENT[jenis], baru = !x || salinan, cur = x || {};
+  const nilai = f => cur[f.k] !== undefined && cur[f.k] !== null ? cur[f.k] : (f.def !== undefined ? f.def : (f.type === 'role' ? (LMS.filterRole || (LMS.roles[0] || {}).kode) : ''));
+  const katList = jenis === 'gallery' ? `<datalist id="lmsKat"></datalist>` : '';
+  const input = f => {
+    const id = 'lf_' + f.k, v = nilai(f), req = f.req ? ' *' : '';
+    const lab = c => `<label class="f"${f.full ? ' style="grid-column:1/-1"' : ''}><span>${esc(f.l)}${req}</span>${c}${f.hint ? `<small class="muted">${esc(f.hint)}</small>` : ''}</label>`;
+    if (f.type === 'textarea') return lab(`<textarea id="${id}" rows="3">${esc(v)}</textarea>`);
+    if (f.type === 'number') return lab(`<input id="${id}" type="number" value="${esc(v)}">`);
+    if (f.type === 'color') return lab(`<input id="${id}" type="color" value="${esc(v)}" style="height:40px;padding:2px">`);
+    if (f.type === 'bool') return lab(`<select id="${id}">${opt('1', 'Aktif (tampil)', v ? '1' : '0')}${opt('0', 'Nonaktif (disembunyikan)', v ? '1' : '0')}</select>`);
+    if (f.type === 'role') return lab(`<select id="${id}">${LMS.roles.map(r => opt(r.kode, r.nama + (r.aktif ? '' : ' (nonaktif)'), v)).join('')}</select>`);
+    if (f.type === 'jabatan') { const posDiv = ORG.positions.filter(p => p.cakupan !== 'semua' && posDivs(p.id).includes(LMS.div)); return `<div class="f" style="grid-column:1/-1"><span style="font-size:13px;font-weight:600;color:var(--muted)">${esc(f.l)}</span><div class="area-pick" id="${id}">${posDiv.map(p => `<label><input type="checkbox" value="${esc(p.id)}" ${(v || []).includes(p.id) ? 'checked' : ''}>${esc(p.nama)}</label>`).join('') || '<span class="small muted">Belum ada jabatan di divisi ini (atur di Master data).</span>'}</div><small class="muted">Nama & role peserta di refreshment dan Ask Trainer terisi otomatis sesuai jabatannya.</small></div>`; }
+    if (f.type === 'opsi') return lab(`<textarea id="${id}" rows="5" placeholder="Pilihan A\nPilihan B\nPilihan C\nPilihan D">${esc((v || []).join('\n'))}</textarea>`);
+    if (f.type === 'jawaban') return lab(`<select id="${id}" data-v="${esc(v === '' ? 0 : v)}"></select>`);
+    if (f.type === 'kategori') return lab(`<input id="${id}" list="lmsKat" value="${esc(v)}" placeholder="${esc(f.ph || '')}">`);
+    if (f.type === 'gambar') return `<div class="f" style="grid-column:1/-1"><span style="font-size:13px;font-weight:600;color:var(--muted)">${esc(f.l)}${req}</span>
+      <div class="row" style="align-items:center"><img id="lfPrev" src="${esc(v)}" alt="" style="width:120px;height:90px;object-fit:cover;border-radius:10px;border:1px solid var(--line);${v ? '' : 'display:none'}">
+      <div class="grow" style="display:flex;flex-direction:column;gap:6px"><input id="${id}" type="text" value="${esc(v)}" placeholder="https://… atau upload gambar">
+      <label class="btn-soft btn-sm" style="cursor:pointer;align-self:flex-start">Upload gambar<input type="file" id="lfFile" accept="image/*" hidden></label>
+      <small class="muted">Gambar diunggah ke Google Drive perusahaan dan bisa dilihat semua peserta LMS lewat link.</small></div></div></div>`;
+    return lab(`<input id="${id}" type="${f.type === 'url' ? 'url' : 'text'}" value="${esc(v)}" placeholder="${esc(f.ph || '')}">`);
+  };
+  openModal(`${modalHead((baru ? 'Tambah ' : 'Ubah ') + E.nama, (LMS.list.find(d => d.division_id === LMS.div) || {}).judul)}<div class="form-grid">${E.fields.map(input).join('')}</div>${katList}
+    <div class="actions"><button data-close>Batal</button><button class="btn-primary" id="lfSave">Simpan</button></div>`);
+  if (jenis === 'gallery') sb.from('lms_gallery').select('kategori').eq('division_id', LMS.div).then(({ data }) => { const dl = $('#lmsKat'); if (dl && data) dl.innerHTML = [...new Set(data.map(d => d.kategori))].map(k => `<option value="${esc(k)}">`).join(''); });
+  // Pilihan jawaban benar mengikuti isi pilihan
+  const opsiEl = $('#lf_opsi'), jwbEl = $('#lf_jawaban');
+  const isiJawaban = () => { const ops = opsiEl.value.split('\n').map(s => s.trim()).filter(Boolean), cur = Number(jwbEl.value || jwbEl.dataset.v || 0); jwbEl.innerHTML = ops.map((o, i) => opt(String(i), String.fromCharCode(65 + i) + '. ' + o.slice(0, 60), String(Math.min(cur, ops.length - 1)))).join('') || '<option value="">Isi pilihan dulu</option>'; };
+  if (opsiEl && jwbEl) { isiJawaban(); opsiEl.oninput = isiJawaban; }
+  const file = $('#lfFile');
+  if (file) {
+    $('#lf_gambar').oninput = e => { const p = $('#lfPrev'); p.src = e.target.value; p.style.display = e.target.value ? '' : 'none'; };
+    file.onchange = () => { const f = file.files[0]; if (!f) return; run(null, async () => {
+      toast('Mengunggah gambar…');
+      const blob = await kompres(f);
+      const { data, error } = await sb.functions.invoke('foto', { body: { action: 'unggah_lms', divisi: LMS.div, nama: f.name.replace(/\.[^.]+$/, '') + '.jpg', mime: 'image/jpeg', data: await keB64(blob) } });
+      if (error) { let m = error.message; try { const j = await error.context.json(); if (j && j.error) m = j.error; } catch (_) { } throw new Error(m); }
+      if (data && data.error) throw new Error(data.error);
+      $('#lf_gambar').value = data.url; $('#lfPrev').src = data.url; $('#lfPrev').style.display = ''; toast('Gambar terunggah.');
+    }); };
+  }
+  $('#lfSave').onclick = () => run($('#lfSave'), async () => {
+    const row = { division_id: LMS.div };
+    for (const f of E.fields) {
+      const el = $('#lf_' + f.k);
+      let v;
+      if (f.type === 'jabatan') v = [...el.querySelectorAll('input:checked')].map(i => i.value);
+      else if (f.type === 'bool') v = el.value === '1';
+      else if (f.type === 'number') v = Number(el.value) || 0;
+      else if (f.type === 'opsi') v = el.value.split('\n').map(s => s.trim()).filter(Boolean);
+      else if (f.type === 'jawaban') v = el.value === '' ? null : Number(el.value);
+      else v = el.value.trim();
+      if (f.req && (v === '' || v === null || (Array.isArray(v) && !v.length))) throw new Error(f.l.replace(/ \(.*/, '') + ' wajib diisi.');
+      row[f.k] = v === '' ? null : v;
+    }
+    if (jenis === 'role') { row.kode = String(row.kode).toLowerCase(); if (!/^[a-z0-9_-]{2,30}$/.test(row.kode)) throw new Error('Kode role: 2–30 huruf kecil/angka, tanpa spasi. Contoh: cook'); }
+    if (row.opsi && (row.opsi.length < 2 || row.opsi.length > 8)) throw new Error('Pilihan jawaban harus 2–8 baris.');
+    if (row.url && !/^https?:\/\//.test(row.url)) throw new Error('Link materi harus diawali https://');
+    if (jenis === 'gallery' && !/^(https?:\/\/|\/)/.test(row.gambar || '')) throw new Error('Gambar: upload gambar atau isi link yang diawali https://');
+    let res;
+    if (baru) res = await sb.from(E.table).insert(row);
+    else { let qu = sb.from(E.table).update(row).eq('division_id', LMS.div); res = await (jenis === 'role' ? qu.eq('kode', cur.kode) : qu.eq('id', cur.id)); }
+    if (res.error) throw new Error(/duplicate|unique/i.test(res.error.message) ? 'Kode role sudah dipakai di divisi ini.' : /row-level security/i.test(res.error.message) ? 'Anda tidak punya izin mengubah LMS divisi ini.' : res.error.message);
+    closeModal(); toast(E.nama[0].toUpperCase() + E.nama.slice(1) + ' disimpan.'); after();
+  });
+}
+
+/** Tab Divisi: aktifkan LMS per divisi, hubungkan aplikasi, tanggal refreshment. */
+async function pageLmsDivisi(v) {
+  await lmsMuat();
+  const ada = new Map(LMS.list.map(d => [d.division_id, d]));
+  const hitung = await Promise.all(LMS.list.map(async d => {
+    const c = t => sb.from(t).select('id', { count: 'exact', head: true }).eq('division_id', d.division_id).then(r => r.count || 0);
+    const [m, ca, qz, rf, g] = await Promise.all([c('lms_modules'), c('lms_cases'), c('lms_quiz'), c('lms_refreshment'), c('lms_gallery')]);
+    return [d.division_id, `${m} modul · ${ca} case · ${qz} kuis · ${rf} refreshment · ${g} gallery`];
+  }));
+  const isi = new Map(hitung);
+  v.innerHTML = `<div class="card"><h2>LMS per divisi</h2><p class="sub">Satu aplikasi LMS untuk semua divisi. Kontennya mengikuti divisi: <code>/training/?d=KODE</code>. Divisi baru (mis. Warehouse) cukup diaktifkan di sini lalu diisi kontennya.</p>
+  <div class="tbl-wrap"><table><thead><tr><th>Divisi</th><th>LMS</th><th>Aplikasi (akses)</th><th>Periode refreshment</th><th>Isi</th><th></th></tr></thead><tbody>
+  ${ORG.divisions.map(dv => { const d = ada.get(dv.id); return `<tr><td><b>${esc(dv.nama)}</b><br><span class="small muted">${esc(dv.id)}</span></td>
+    <td>${d ? (d.aktif ? '<span class="chip c-ok">Aktif</span>' : '<span class="chip c-mute">Nonaktif</span>') + `<br><span class="small">${esc(d.judul)}</span>` : '<span class="chip c-mute">Belum ada</span>'}</td>
+    <td>${d ? (d.app_id ? esc(app(d.app_id).nama || d.app_id) + `<br><span class="small muted">${esc(app(d.app_id).url || '')}</span>` : '<span class="chip c-warn">Belum dihubungkan</span>') : '—'}</td>
+    <td>${d && d.refreshment_tanggal ? fmtDate(d.refreshment_tanggal) : '—'}</td><td class="small">${d ? esc(isi.get(dv.id)) : '—'}</td>
+    <td>${d ? `<span class="row" style="flex-wrap:nowrap;gap:6px"><button class="btn-soft btn-sm" data-atur="${esc(dv.id)}">Atur</button><a class="btn-sm" style="text-decoration:none" href="/training/?d=${esc(dv.id)}" target="_blank" rel="noopener">Buka ↗</a></span>` : LMS.pusat ? `<button class="btn-primary btn-sm" data-akt="${esc(dv.id)}">Aktifkan LMS</button>` : ''}</td></tr>`; }).join('')}
+  </tbody></table></div>${LMS.pusat ? '' : '<p class="small muted" style="margin:10px 0 0">Mengaktifkan LMS untuk divisi baru dilakukan admin pusat.</p>'}</div>`;
+  const form = (divId, d) => {
+    const dv = div(divId), appsDiv = ORG.apps.filter(a => a.division_id === divId);
+    const saran = divId.toLowerCase() + '-train';
+    openModal(`${modalHead(d ? 'Atur LMS ' + dv.nama : 'Aktifkan LMS ' + dv.nama)}<div class="form-grid">
+      <label class="f"><span>Nama tampil</span><input id="ldJudul" value="${esc(d ? d.judul : dv.nama)}" placeholder="Kitchen"></label>
+      <label class="f"><span>Aplikasi training (untuk hak akses & portal)</span><select id="ldApp"><option value="">— pilih —</option>${appsDiv.map(a => opt(a.id, a.nama + ' (' + a.url + ')', d ? d.app_id : (appsDiv.find(x => /train/.test(x.id)) || {}).id)).join('')}${LMS.pusat && !app(saran).id ? `<option value="__baru">+ Buat aplikasi "Training" baru (${saran})</option>` : ''}</select></label>
+      <label class="f"><span>Tanggal periode refreshment</span><input id="ldTgl" type="date" value="${esc(d ? d.refreshment_tanggal || '' : TODAY)}"></label>
+      <label class="f"><span>Status</span><select id="ldAkt">${opt('1', 'Aktif', !d || d.aktif ? '1' : '0')}${opt('0', 'Nonaktif', !d || d.aktif ? '1' : '0')}</select></label>
+      <label class="f" style="grid-column:1/-1"><span>Chat AI</span><select id="ldAi">${opt('0', 'Sembunyikan', d && d.chat_ai ? '1' : '0')}${opt('1', 'Tampilkan', d && d.chat_ai ? '1' : '0')}</select><small class="muted">Chat AI saat ini hanya berisi materi Delivery (kurir, korlap, packing). Untuk divisi lain biarkan disembunyikan.</small></label></div>
+      <div class="note" style="margin-top:12px">Siapa yang boleh membuka LMS diatur di <a href="#matriks">Matriks akses</a> untuk aplikasi training tersebut.</div>
+      <div class="actions"><button data-close>Batal</button><button class="btn-primary" id="ldSave">Simpan</button></div>`);
+    $('#ldSave').onclick = () => run($('#ldSave'), async () => {
+      let appId = $('#ldApp').value || null;
+      if (appId === '__baru') {
+        const { error } = await sb.from('apps').insert({ id: saran, nama: 'Training', division_id: divId, url: '/training/?d=' + divId, aktif: true, urutan: 30 });
+        if (error) throw new Error('Gagal membuat aplikasi: ' + error.message);
+        appId = saran;
+      }
+      const row = { judul: $('#ldJudul').value.trim(), app_id: appId, refreshment_tanggal: $('#ldTgl').value || null, aktif: $('#ldAkt').value === '1', chat_ai: $('#ldAi').value === '1' };
+      if (!row.judul) throw new Error('Nama tampil wajib diisi.');
+      const { error } = d ? await sb.from('lms_divisi').update(row).eq('division_id', divId) : await sb.from('lms_divisi').insert({ division_id: divId, ...row });
+      if (error) throw new Error(/row-level security/i.test(error.message) ? 'Anda tidak punya izin.' : error.message);
+      await loadAll(); closeModal(); LMS.div = divId; toast('LMS ' + row.judul + ' disimpan.' + (d ? '' : ' Lanjut tambahkan role di tab Role.')); pageLmsDivisi(v);
+    });
+  };
+  v.querySelectorAll('[data-atur]').forEach(b => b.onclick = () => form(b.dataset.atur, ada.get(b.dataset.atur)));
+  v.querySelectorAll('[data-akt]').forEach(b => b.onclick = () => form(b.dataset.akt, null));
+}
+
 /* ---------- Router (menu + sub menu) ---------- */
 const SUB = {
   akun: [['daftar', 'Daftar akun', pageAkun], ['impor', 'Import CSV', pageImpor]],
   matriks: [['matriks', 'Matriks', pageMatriks], ['pengecualian', 'Pengecualian', pagePengecualian]],
   master: [['master', 'Master data', pageMaster]],
   laporan: [['sdm', 'Data SDM', pageLaporan], ['absensi', 'Absensi', pageLapAbsensi]],
+  lms: [['divisi', 'Divisi', pageLmsDivisi], ['role', 'Role', lmsHalaman('role')], ['modul', 'Modul', lmsHalaman('modul')], ['gallery', 'Gallery', lmsHalaman('gallery')], ['mingguan', 'Case mingguan', lmsHalaman('mingguan')], ['cases', 'Cases', lmsHalaman('cases')], ['quiz', 'Quiz', lmsHalaman('quiz')], ['refreshment', 'Refreshment', lmsHalaman('refreshment')]],
   riwayat: [['riwayat', 'Riwayat aktivitas', pageRiwayat]]
 };
-const MENU = [['akun', 'Akun'], ['matriks', 'Matriks akses'], ['master', 'Master data'], ['laporan', 'Laporan'], ['riwayat', 'Riwayat aktivitas']];
+const MENU = [['akun', 'Akun'], ['matriks', 'Matriks akses'], ['master', 'Master data'], ['laporan', 'Laporan'], ['lms', 'LMS'], ['riwayat', 'Riwayat aktivitas']];
 const LAMA = { impor: 'akun/impor', pengecualian: 'matriks/pengecualian' };   // tautan lama tetap jalan
 function render() {
   let [id, sub] = location.hash.slice(1).split('/');
