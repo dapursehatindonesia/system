@@ -26,9 +26,9 @@ Kontennya dibaca dari database dan dikelola di **Backoffice → LMS**. Alamat la
 - **Chat AI** saat ini hanya berisi materi Delivery; biarkan disembunyikan untuk divisi lain.
 - Pengelola: admin pusat (semua divisi) atau pemegang akses Backoffice di divisinya sendiri.
 
-## Chat AI (semua divisi) — migration 021
+## Chat AI & AI Knowledges (semua divisi) — migration 021, 022
 
-Pengetahuan Chat AI diambil dari tabel `lms_ai_pengetahuan`. Tabel ini diisi otomatis oleh trigger dari konten LMS:
+AI Knowledges (bahan Chat AI) diambil dari tabel `lms_ai_pengetahuan`. Tabel ini diisi otomatis oleh trigger dari konten LMS:
 
 | Konten di Backoffice | Masuk ke pengetahuan AI |
 |---|---|
@@ -37,7 +37,8 @@ Pengetahuan Chat AI diambil dari tabel `lms_ai_pengetahuan`. Tabel ini diisi oto
 | Gallery (gambar) | Sama seperti modul: teks di gambar + penjelasannya |
 
 - Setelah modul/gallery disimpan, Backoffice langsung memanggil `training-ai` `{ action: "ekstrak" }` sampai antrean habis.
-- Backoffice → LMS → **Pengetahuan AI**: lihat status, koreksi teks hasil baca, baca ulang file, isi manual.
+- Backoffice → LMS → **AI Knowledges** (per halaman, 20 baris): lihat status, koreksi teks hasil baca, baca ulang file, isi manual, hapus permanen.
+- **Migration 022**: konten LMS yang dihapus TIDAK menghapus knowledge-nya. Knowledge ditandai "Sumber dihapus", tetap dipakai Chat AI, dan bisa dinonaktifkan atau dihapus permanen di AI Knowledges.
 - Modul panjang dipecah per bagian `## Halaman N — topik`; Chat AI hanya mengirim bagian yang relevan ke Gemini.
 - Konten nonaktif tidak dipakai. Mengganti file/link membuat statusnya menunggu lagi (koreksi lama dihapus).
 - Delivery tetap memakai materi bawaan di kode `training-ai` sebagai tambahan.
