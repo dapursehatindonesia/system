@@ -1088,7 +1088,7 @@ function lmsForm(jenis, x, after, salinan) {
     if (f.type === 'pdf') return `<div class="f" style="grid-column:1/-1"><span style="font-size:13px;font-weight:600;color:var(--muted)">${esc(f.l)}${req}</span>
       <div style="display:flex;flex-direction:column;gap:6px"><input id="${id}" type="url" value="${esc(v)}" placeholder="https://drive.google.com/… atau upload PDF">
       <label class="btn-soft btn-sm" style="cursor:pointer;align-self:flex-start">Upload PDF<input type="file" id="lfPdf" accept="application/pdf" hidden></label>
-      <small class="muted">Upload PDF (maks. 15 MB) atau tempel link Google Drive yang dibagikan "Siapa saja yang memiliki link". Isi PDF otomatis dibaca dan menjadi pengetahuan Chat AI.</small></div></div>`;
+      <small class="muted">Upload PDF (maks. 15 MB) atau tempel link Google Drive yang dibagikan "Siapa saja yang memiliki link". Isi PDF otomatis dibaca dan menjadi AI knowledge untuk Chat AI.</small></div></div>`;
     if (f.type === 'kategori') return lab(`<input id="${id}" list="lmsKat" value="${esc(v)}" placeholder="${esc(f.ph || '')}">`);
     if (f.type === 'gambar') return `<div class="f" style="grid-column:1/-1"><span style="font-size:13px;font-weight:600;color:var(--muted)">${esc(f.l)}${req}</span>
       <div class="row" style="align-items:center"><img id="lfPrev" src="${esc(v)}" alt="" style="width:120px;height:90px;object-fit:cover;border-radius:10px;border:1px solid var(--line);${v ? '' : 'display:none'}">
@@ -1153,7 +1153,7 @@ function lmsForm(jenis, x, after, salinan) {
   });
 }
 
-/* ---------- Pengetahuan Chat AI ---------- */
+/* ---------- AI Knowledges (bahan Chat AI) ---------- */
 const AI_SUMBER = { modul: 'Modul', gallery: 'Gallery', case_mingguan: 'Case mingguan', case: 'Cases' };
 const AI_STATUS = { siap: '<span class="chip c-ok">Siap</span>', menunggu: '<span class="chip c-warn">Menunggu</span>', proses: '<span class="chip c-warn">Dibaca AI…</span>', gagal: '<span class="chip c-bad">Gagal</span>' };
 let aiJalan = {};
@@ -1168,53 +1168,83 @@ async function lmsProsesAi(divisi, id, onStep) {
       if (data.diproses) { data.diproses.status === 'siap' ? ok++ : gagal++; onStep && onStep(data); }
       if (id || !data.diproses || !data.sisa) break;
     }
-    if (ok || gagal) toast(`Pengetahuan AI: ${ok} file terbaca` + (gagal ? `, ${gagal} gagal (lihat LMS → Pengetahuan AI)` : '') + '.');
-  } catch (e) { toast('Pengetahuan AI: ' + e.message); }
+    if (ok || gagal) toast(`AI Knowledges: ${ok} file terbaca` + (gagal ? `, ${gagal} gagal (lihat LMS → AI Knowledges)` : '') + '.');
+  } catch (e) { toast('AI Knowledges: ' + e.message); }
   finally { delete aiJalan[divisi]; }
 }
 
+const AIK = { page: 0, size: 20, status: '', sumber: '' };
 async function pageLmsAi(v) {
   const boleh = await lmsMuat();
   if (!LMS.div) { v.innerHTML = '<div class="card empty">Belum ada divisi dengan LMS.</div>'; return; }
-  const rows = await fetchAll(() => sb.from('lms_ai_pengetahuan').select('id, sumber, judul, role_kode, status, pesan, diedit, aktif, file_url, updated_at, isi').eq('division_id', LMS.div).order('sumber').order('judul'));
   const div0 = LMS.list.find(d => d.division_id === LMS.div) || {};
-  const tunggu = rows.filter(r => r.aktif && r.status === 'menunggu').length, gagal = rows.filter(r => r.aktif && r.status === 'gagal').length;
-  const siap = rows.filter(r => r.aktif && r.status === 'siap');
-  const tampil = rows.filter(r => !LMS.q || (r.judul + ' ' + (r.isi || '')).toLowerCase().includes(LMS.q.toLowerCase()));
-  const cols = [
-    { key: 'sumber', label: 'Sumber', render: x => esc(AI_SUMBER[x.sumber] || x.sumber) },
-    { key: 'judul', label: 'Materi', wrap: true, render: x => `<b>${esc(x.judul)}</b><br><span class="small muted">${x.role_kode ? esc(roleNama(x.role_kode)) : 'Semua role'}${x.aktif ? '' : ' · nonaktif (tidak dipakai)'}${x.diedit ? ' · dikoreksi admin' : ''}</span>${x.pesan ? `<br><span class="small" style="color:${x.status === 'gagal' ? 'var(--bad, #b4281c)' : 'var(--muted)'}">${esc(x.pesan)}</span>` : ''}` },
-    { key: 'status', label: 'Status', render: x => AI_STATUS[x.status] || esc(x.status) },
-    { key: 'isi', label: 'Panjang teks', num: true, sort: x => (x.isi || '').length, render: x => x.isi ? (x.isi.length).toLocaleString('id-ID') + ' huruf' : '—' },
-    { key: 'updated_at', label: 'Diperbarui', render: x => fmtDateTime(new Date(x.updated_at)) },
-    { key: 'aksi', label: '', sort: () => 0, render: x => `<span class="row" style="flex-wrap:nowrap;gap:6px"><button class="btn-soft btn-sm" data-lihat="${x.id}">${x.isi ? 'Lihat / koreksi' : 'Isi manual'}</button>${x.file_url ? `<button class="btn-sm" data-ulang="${x.id}">Baca ulang</button>` : ''}</span>` }];
-  v.innerHTML = lmsPilihDivisi(boleh) + `<div class="card"><h2 style="margin-top:0">Pengetahuan Chat AI · ${esc(div0.judul || LMS.div)}</h2>
-    <p class="sub">Semua konten di tab Modul, Gallery, Case mingguan, dan Cases otomatis menjadi bahan jawaban Chat AI. Cases langsung dipakai. PDF modul dan gambar gallery dibaca AI sekali, lalu teksnya disimpan di sini. Cek hasilnya dan koreksi kalau ada yang salah baca.${div0.chat_ai ? '' : ' <b>Chat AI untuk divisi ini masih disembunyikan</b>. Aktifkan di tab <a href="#lms/divisi">Divisi</a> setelah pengetahuannya siap.'}</p>
-    <div class="row" style="justify-content:space-between;margin:10px 0 12px"><div class="row">
-      <span class="chip c-ok">${siap.length} siap</span>${tunggu ? `<span class="chip c-warn">${tunggu} menunggu</span>` : ''}${gagal ? `<span class="chip c-bad">${gagal} gagal</span>` : ''}
+  const hitung = st => sb.from('lms_ai_pengetahuan').select('id', { count: 'exact', head: true }).eq('division_id', LMS.div).eq('aktif', true).eq('status', st).then(r => r.count || 0);
+  const [nSiap, nTunggu, nGagal] = await Promise.all([hitung('siap'), hitung('menunggu'), hitung('gagal')]);
+  // Daftar per halaman, tanpa mengambil seluruh teks (teks diambil saat dibuka)
+  let qy = sb.from('lms_ai_pengetahuan').select('id, sumber, judul, role_kode, status, pesan, diedit, aktif, sumber_dihapus, file_url, updated_at, panjang', { count: 'exact' }).eq('division_id', LMS.div);
+  if (AIK.status) qy = qy.eq('status', AIK.status);
+  if (AIK.sumber === 'dihapus') qy = qy.eq('sumber_dihapus', true); else if (AIK.sumber) qy = qy.eq('sumber', AIK.sumber);
+  if (LMS.q) qy = qy.or(`judul.ilike.%${LMS.q.replace(/[%,()]/g, ' ')}%,isi.ilike.%${LMS.q.replace(/[%,()]/g, ' ')}%`);
+  const { data: rows, count, error } = await qy.order('sumber').order('judul').range(AIK.page * AIK.size, AIK.page * AIK.size + AIK.size - 1);
+  if (error) throw new Error(error.message);
+  const pages = Math.max(1, Math.ceil((count || 0) / AIK.size));
+  if (AIK.page >= pages) { AIK.page = pages - 1; return pageLmsAi(v); }
+  v.innerHTML = lmsPilihDivisi(boleh) + `<div class="card"><h2 style="margin-top:0">AI Knowledges · ${esc(div0.judul || LMS.div)}</h2>
+    <p class="sub">Semua konten di tab Modul, Gallery, Case mingguan, dan Cases otomatis menjadi AI knowledges, yaitu bahan jawaban Chat AI. Cases langsung dipakai. PDF modul dan gambar gallery dibaca AI sekali, lalu teksnya disimpan di sini. Kalau kontennya dihapus, knowledge-nya <b>tetap disimpan dan dipakai</b>. Hapus permanen hanya dari halaman ini.${div0.chat_ai ? '' : ' <b>Chat AI untuk divisi ini masih disembunyikan</b>. Aktifkan di tab <a href="#lms/divisi">Divisi</a> setelah knowledges-nya siap.'}</p>
+    <div class="row" style="justify-content:space-between;margin:10px 0 12px;align-items:flex-end"><div class="row" style="align-items:flex-end">
+      <span class="chip c-ok">${nSiap} siap</span>${nTunggu ? `<span class="chip c-warn">${nTunggu} menunggu</span>` : ''}${nGagal ? `<span class="chip c-bad">${nGagal} gagal</span>` : ''}
+      <label class="f"><span>Sumber</span><select id="aiSumber"><option value="">Semua</option>${Object.entries(AI_SUMBER).map(([k, l]) => opt(k, l, AIK.sumber)).join('')}${opt('dihapus', 'Sumber sudah dihapus', AIK.sumber)}</select></label>
+      <label class="f"><span>Status</span><select id="aiStatus"><option value="">Semua</option>${['siap', 'menunggu', 'gagal'].map(k => opt(k, k[0].toUpperCase() + k.slice(1), AIK.status)).join('')}</select></label>
       <label class="f"><span>Cari</span><input id="lmsQ" value="${esc(LMS.q)}" placeholder="Cari judul / isi"></label></div>
-      <button class="btn-primary" id="aiProses" ${tunggu ? '' : 'disabled'}>${aiJalan[LMS.div] ? 'Sedang membaca…' : `Baca file yang menunggu (${tunggu})`}</button></div>
-    ${dataTable('lms-ai', cols, tampil, { sortKey: 'sumber', pageSize: 50, empty: 'Belum ada konten. Tambahkan modul, gallery, atau cases.' })}</div>`;
-  bindDataTable(v, 'lms-ai', () => pageLmsAi(v));
+      <button class="btn-primary" id="aiProses" ${nTunggu && !aiJalan[LMS.div] ? '' : 'disabled'}>${aiJalan[LMS.div] ? 'Sedang membaca…' : `Baca file yang menunggu (${nTunggu})`}</button></div>
+    <div class="tbl-wrap"><table><thead><tr><th>Sumber</th><th>Materi</th><th>Status</th><th class="num">Panjang teks</th><th>Diperbarui</th><th></th></tr></thead><tbody>
+    ${(rows || []).map(x => `<tr><td>${esc(AI_SUMBER[x.sumber] || x.sumber)}</td>
+      <td style="white-space:normal;min-width:260px"><b>${esc(x.judul)}</b><br><span class="small muted">${x.role_kode ? esc(roleNama(x.role_kode)) : 'Semua role'}${x.aktif ? '' : ' · nonaktif (tidak dipakai)'}${x.diedit ? ' · dikoreksi admin' : ''}</span>${x.sumber_dihapus ? ' <span class="chip c-mute">Sumber dihapus</span>' : ''}${x.pesan ? `<br><span class="small" style="color:${x.status === 'gagal' ? 'var(--bad)' : 'var(--muted)'}">${esc(x.pesan)}</span>` : ''}</td>
+      <td>${AI_STATUS[x.status] || esc(x.status)}</td><td class="num">${x.panjang ? x.panjang.toLocaleString('id-ID') + ' huruf' : '—'}</td><td class="small">${fmtDateTime(new Date(x.updated_at))}</td>
+      <td><span class="row" style="flex-wrap:nowrap;gap:6px"><button class="btn-soft btn-sm" data-lihat="${x.id}">${x.panjang ? 'Lihat / koreksi' : 'Isi manual'}</button>${x.file_url ? `<button class="btn-sm" data-ulang="${x.id}">Baca ulang</button>` : ''}${x.sumber_dihapus ? `<button class="btn-sm" data-akt="${x.id}">${x.aktif ? 'Nonaktifkan' : 'Aktifkan'}</button>` : ''}<button class="btn-sm btn-danger" data-hapus="${x.id}">Hapus</button></span></td></tr>`).join('') || '<tr><td colspan="6" class="empty">Belum ada knowledge. Tambahkan modul, gallery, atau cases.</td></tr>'}
+    </tbody></table></div>
+    <div class="pager"><span class="small muted">${(count || 0).toLocaleString('id-ID')} knowledge · Hal ${AIK.page + 1} / ${pages}</span><span class="row" style="gap:6px"><button class="btn-sm" id="aiPrev" ${AIK.page ? '' : 'disabled'}>‹ Sebelumnya</button><button class="btn-sm" id="aiNext" ${AIK.page < pages - 1 ? '' : 'disabled'}>Berikutnya ›</button></span></div></div>`;
   bindDiv(v, 'ai');
-  $('#lmsQ').onchange = e => { LMS.q = e.target.value.trim(); pageLmsAi(v); };
-  const ulangi = () => { if (location.hash.startsWith('#lms/ai')) pageLmsAi(v); };
+  const muatUlang = () => pageLmsAi(v);
+  $('#aiPrev').onclick = () => { AIK.page--; muatUlang(); };
+  $('#aiNext').onclick = () => { AIK.page++; muatUlang(); };
+  $('#aiSumber').onchange = e => { AIK.sumber = e.target.value; AIK.page = 0; muatUlang(); };
+  $('#aiStatus').onchange = e => { AIK.status = e.target.value; AIK.page = 0; muatUlang(); };
+  $('#lmsQ').onchange = e => { LMS.q = e.target.value.trim(); AIK.page = 0; muatUlang(); };
+  const ulangi = () => { if (location.hash.startsWith('#lms/ai')) muatUlang(); };
   $('#aiProses').onclick = () => { $('#aiProses').disabled = true; $('#aiProses').textContent = 'Sedang membaca…'; lmsProsesAi(LMS.div, null, ulangi).then(ulangi); };
   const cari = id => rows.find(r => r.id === id);
   v.querySelectorAll('[data-ulang]').forEach(b => b.onclick = () => run(b, async () => { b.textContent = 'Membaca…'; await lmsProsesAi(LMS.div, b.dataset.ulang); ulangi(); }));
-  v.querySelectorAll('[data-lihat]').forEach(b => b.onclick = () => {
+  v.querySelectorAll('[data-akt]').forEach(b => b.onclick = () => run(b, async () => {
+    const x = cari(b.dataset.akt);
+    const { error } = await sb.from('lms_ai_pengetahuan').update({ aktif: !x.aktif }).eq('id', x.id);
+    if (error) throw new Error(error.message);
+    toast(x.aktif ? 'Knowledge dinonaktifkan (tidak dipakai Chat AI).' : 'Knowledge diaktifkan.'); muatUlang();
+  }));
+  v.querySelectorAll('[data-hapus]').forEach(b => b.onclick = () => {
+    const x = cari(b.dataset.hapus);
+    if (!confirm(`Hapus permanen knowledge "${x.judul}"?` + (x.sumber_dihapus ? '' : `\n\n${AI_SUMBER[x.sumber]}-nya masih ada di LMS. Knowledge akan dibuat lagi kalau ${AI_SUMBER[x.sumber].toLowerCase()} itu diubah. Untuk berhenti memakainya, nonaktifkan ${AI_SUMBER[x.sumber].toLowerCase()}-nya.`))) return;
+    run(b, async () => {
+      const { error } = await sb.from('lms_ai_pengetahuan').delete().eq('id', x.id);
+      if (error) throw new Error(error.message);
+      toast('Knowledge dihapus.'); muatUlang();
+    });
+  });
+  v.querySelectorAll('[data-lihat]').forEach(b => b.onclick = () => run(b, async () => {
     const x = cari(b.dataset.lihat);
-    openModal(`${modalHead('Pengetahuan AI', x.judul)}
-      <p class="small muted" style="margin:0 0 8px">Teks ini yang dibaca Chat AI. Pisahkan bagian dengan baris yang diawali <code>## </code> (mis. <code>## Halaman 3 — Penyimpanan bahan</code>) supaya AI hanya mengambil bagian yang relevan.${x.sumber === 'case' || x.sumber === 'case_mingguan' ? ' Untuk cases, ubah isinya di tab Cases/Case mingguan, karena perubahan di sini akan tertimpa saat case disimpan.' : ''}</p>
-      <textarea id="aiIsi" rows="18" style="width:100%;font-family:ui-monospace,monospace;font-size:13px">${esc(x.isi || '')}</textarea>
+    const { data: d, error } = await sb.from('lms_ai_pengetahuan').select('isi').eq('id', x.id).single();
+    if (error) throw new Error(error.message);
+    openModal(`${modalHead('AI Knowledge', x.judul)}
+      <p class="small muted" style="margin:0 0 8px">Teks ini yang dibaca Chat AI. Pisahkan bagian dengan baris yang diawali <code>## </code> (mis. <code>## Halaman 3 — Penyimpanan bahan</code>) supaya AI hanya mengambil bagian yang relevan.${(x.sumber === 'case' || x.sumber === 'case_mingguan') && !x.sumber_dihapus ? ' Untuk cases, ubah isinya di tab Cases/Case mingguan, karena perubahan di sini akan tertimpa saat case disimpan.' : ''}</p>
+      <textarea id="aiIsi" rows="18" style="width:100%;font-family:ui-monospace,monospace;font-size:13px">${esc(d.isi || '')}</textarea>
       <div class="actions">${x.file_url ? `<a href="${esc(x.file_url)}" target="_blank" rel="noopener" style="margin-right:auto">Buka file asli ↗</a>` : ''}<button data-close>Batal</button><button class="btn-primary" id="aiSimpan">Simpan koreksi</button></div>`);
     $('#aiSimpan').onclick = () => run($('#aiSimpan'), async () => {
       const isi = $('#aiIsi').value.trim();
       const { error } = await sb.from('lms_ai_pengetahuan').update({ isi: isi || null, status: isi ? 'siap' : (x.file_url ? 'menunggu' : 'gagal'), diedit: !!isi, pesan: null }).eq('id', x.id);
       if (error) throw new Error(error.message);
-      closeModal(); toast('Pengetahuan AI disimpan. Chat AI memakai teks baru dalam ±1 menit.'); pageLmsAi(v);
+      closeModal(); toast('AI knowledge disimpan. Chat AI memakai teks baru dalam ±1 menit.'); muatUlang();
     });
-  });
+  }));
 }
 
 /** Tab Divisi: aktifkan LMS per divisi, hubungkan aplikasi, tanggal refreshment. */
@@ -1225,7 +1255,7 @@ async function pageLmsDivisi(v) {
     const c = t => sb.from(t).select('id', { count: 'exact', head: true }).eq('division_id', d.division_id).then(r => r.count || 0);
     const [m, ca, qz, rf, g, ai] = await Promise.all([c('lms_modules'), c('lms_cases'), c('lms_quiz'), c('lms_refreshment'), c('lms_gallery'),
       sb.from('lms_ai_pengetahuan').select('id', { count: 'exact', head: true }).eq('division_id', d.division_id).eq('status', 'siap').eq('aktif', true).then(r => r.count || 0)]);
-    return [d.division_id, `${m} modul · ${ca} case · ${qz} kuis · ${rf} refreshment · ${g} gallery · ${ai} pengetahuan AI`];
+    return [d.division_id, `${m} modul · ${ca} case · ${qz} kuis · ${rf} refreshment · ${g} gallery · ${ai} AI knowledges`];
   }));
   const isi = new Map(hitung);
   v.innerHTML = `<div class="card"><h2>LMS per divisi</h2><p class="sub">Satu aplikasi LMS untuk semua divisi. Kontennya mengikuti divisi: <code>/training/?d=KODE</code>. Divisi baru (mis. Warehouse) cukup diaktifkan di sini lalu diisi kontennya.</p>
@@ -1244,7 +1274,7 @@ async function pageLmsDivisi(v) {
       <label class="f"><span>Aplikasi training (untuk hak akses & portal)</span><select id="ldApp"><option value="">— pilih —</option>${appsDiv.map(a => opt(a.id, a.nama + ' (' + a.url + ')', d ? d.app_id : (appsDiv.find(x => /train/.test(x.id)) || {}).id)).join('')}${LMS.pusat && !app(saran).id ? `<option value="__baru">+ Buat aplikasi "Training" baru (${saran})</option>` : ''}</select></label>
       <label class="f"><span>Tanggal periode refreshment</span><input id="ldTgl" type="date" value="${esc(d ? d.refreshment_tanggal || '' : TODAY)}"></label>
       <label class="f"><span>Status</span><select id="ldAkt">${opt('1', 'Aktif', !d || d.aktif ? '1' : '0')}${opt('0', 'Nonaktif', !d || d.aktif ? '1' : '0')}</select></label>
-      <label class="f" style="grid-column:1/-1"><span>Chat AI</span><select id="ldAi">${opt('0', 'Sembunyikan', d && d.chat_ai ? '1' : '0')}${opt('1', 'Tampilkan', d && d.chat_ai ? '1' : '0')}</select><small class="muted">Chat AI menjawab dari modul, gallery, case mingguan, dan cases divisi ini. Cek dulu di tab <a href="#lms/ai">Pengetahuan AI</a> sebelum ditampilkan.</small></label></div>
+      <label class="f" style="grid-column:1/-1"><span>Chat AI</span><select id="ldAi">${opt('0', 'Sembunyikan', d && d.chat_ai ? '1' : '0')}${opt('1', 'Tampilkan', d && d.chat_ai ? '1' : '0')}</select><small class="muted">Chat AI menjawab dari modul, gallery, case mingguan, dan cases divisi ini. Cek dulu di tab <a href="#lms/ai">AI Knowledges</a> sebelum ditampilkan.</small></label></div>
       <div class="note" style="margin-top:12px">Siapa yang boleh membuka LMS diatur di <a href="#matriks">Matriks akses</a> untuk aplikasi training tersebut.</div>
       <div class="actions"><button data-close>Batal</button><button class="btn-primary" id="ldSave">Simpan</button></div>`);
     $('#ldSave').onclick = () => run($('#ldSave'), async () => {
@@ -1271,7 +1301,7 @@ const SUB = {
   matriks: [['matriks', 'Matriks', pageMatriks], ['pengecualian', 'Pengecualian', pagePengecualian]],
   master: [['master', 'Master data', pageMaster]],
   laporan: [['sdm', 'Data SDM', pageLaporan], ['absensi', 'Absensi', pageLapAbsensi]],
-  lms: [['divisi', 'Divisi', pageLmsDivisi], ['role', 'Role', lmsHalaman('role')], ['modul', 'Modul', lmsHalaman('modul')], ['gallery', 'Gallery', lmsHalaman('gallery')], ['mingguan', 'Case mingguan', lmsHalaman('mingguan')], ['cases', 'Cases', lmsHalaman('cases')], ['quiz', 'Quiz', lmsHalaman('quiz')], ['refreshment', 'Refreshment', lmsHalaman('refreshment')], ['ai', 'Pengetahuan AI', pageLmsAi]],
+  lms: [['divisi', 'Divisi', pageLmsDivisi], ['role', 'Role', lmsHalaman('role')], ['modul', 'Modul', lmsHalaman('modul')], ['gallery', 'Gallery', lmsHalaman('gallery')], ['mingguan', 'Case mingguan', lmsHalaman('mingguan')], ['cases', 'Cases', lmsHalaman('cases')], ['quiz', 'Quiz', lmsHalaman('quiz')], ['refreshment', 'Refreshment', lmsHalaman('refreshment')], ['ai', 'AI Knowledges', pageLmsAi]],
   riwayat: [['riwayat', 'Riwayat aktivitas', pageRiwayat]]
 };
 const MENU = [['akun', 'Akun'], ['matriks', 'Matriks akses'], ['master', 'Master data'], ['laporan', 'Laporan'], ['lms', 'LMS'], ['riwayat', 'Riwayat aktivitas']];
