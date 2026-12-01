@@ -335,11 +335,13 @@ function formR(tipe, all, v) {
       if (!(row.jarak_km > 0 && row.jarak_km <= 200)) throw new Error('Distance must be between 0 and 200 km.');
       if (!F.foto_jarak_path) throw new Error('Add the distance proof.'); if (!row.cust_terjauh) throw new Error('Fill in the farthest customer name.'); if (!F.foto_box_path) throw new Error('Take the farthest box photo.');
     }
+    if (ME.position_id !== 'kurir') throw new Error('Reimbursement can only be submitted by courier accounts. This account is "' + ((ME.positions && ME.positions.nama) || ME.position_id) + '".');
+    if (!ME.aktif) throw new Error('This account is inactive.');
     for (const [k, blob] of Object.entries(F)) {
       row[k] = await HGFoto.unggah('foto-reimburse', `${tgl}-${tipe}-${k.replace('_path', '')}-${Date.now()}.jpg`, blob);
     }
     const { error } = await sb.from('dlv_reimburse').insert(row);
-    if (error) throw new Error(/dlv_reimburse_jarak_1x/.test(error.message) ? 'Only one distance claim per session.' : /row-level security/.test(error.message) ? 'Request not allowed. Make sure the date is within the last 14 days.' : error.message);
+    if (error) throw new Error(/dlv_reimburse_jarak_1x/.test(error.message) ? 'Only one distance claim per session.' : /row-level security/.test(error.message) ? 'Request rejected by the server. Make sure this account is an active courier and the date is within the last 14 days, then try again.' : error.message);
     closeSheet(); RTab = 'Waiting'; toast('Request submitted. Waiting for admin review.'); pageReimburse(v);
   });
 }
