@@ -418,7 +418,7 @@ async function render() {
   stopCam(); clearInterval(pageAbsen.t);
   let id = location.hash.slice(1); if (!PAGES[id]) id = 'absen';
   let dot = false; try { const { count } = await sb.from('dlv_complaints').select('id', { count: 'exact', head: true }).gte('tanggal', addDays(TODAY, -7)); dot = count > 0; } catch (_) { }
-  $('#bnav').innerHTML = TABS.map(([k, l]) => `<a href="#${k}" class="${k === id ? 'active' : ''}" ${k === id ? 'aria-current="page"' : ''}><span class="ico">${ICON[k]}${k === 'performa' && dot ? '<i class="dot" aria-label="Ada complaint baru"></i>' : ''}</span><span>${l}</span></a>`).join('') + `<a href="/delivery/training/">${ICON.training}<span>Training</span></a>`;
+  $('#bnav').innerHTML = TABS.map(([k, l]) => `<a href="#${k}" class="${k === id ? 'active' : ''}" ${k === id ? 'aria-current="page"' : ''}><span class="ico">${ICON[k]}${k === 'performa' && dot ? '<i class="dot" aria-label="Ada complaint baru"></i>' : ''}</span><span>${l}</span></a>`).join('') + `<a href="/training/?d=DLV">${ICON.training}<span>Training</span></a>`;
   document.title = TABS.find(t => t[0] === id)[1] + ' · Kurir Healthy Go';
   try { await PAGES[id]($('#view')); } catch (e) { $('#view').innerHTML = `<div class="card empty">Gagal memuat: ${esc(e.message)}</div>`; }
 }

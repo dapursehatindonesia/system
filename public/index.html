@@ -134,9 +134,9 @@ async function afterLogin(user) {
   if (NEXT && apps.some(a => NEXT === a.url || NEXT.startsWith(a.url + '/') || NEXT.startsWith(a.url + '?') || NEXT.startsWith(a.url + '#'))) return go(NEXT);
   // 2. Langsung ke aplikasi utama (kurir → aplikasi kurir), kecuali sengaja membuka portal
   if (!DENIED && !STAY && apps.length) {
-    if (apps.length === 1) return go(apps[0].url + '/');
+    if (apps.length === 1) return go(apps[0].url + (apps[0].url.includes('?') ? '' : '/'));
     const utama = apps.find(a => a.utama);
-    if (utama) return go(utama.url + '/');
+    if (utama) return go(utama.url + (utama.url.includes('?') ? '' : '/'));
   }
   showPortal(prof, apps);
 }
@@ -163,7 +163,7 @@ function showPortal(prof, apps) {
   const urut = Object.keys(groups).sort((a, b) => (a === 'All divisi' ? -1 : b === 'All divisi' ? 1 : a.localeCompare(b)));
   $('#appList').innerHTML = urut.map(g => `<div class="grp">${esc(g)}</div><div class="apps">${groups[g].map(a => {
     const info = APP_INFO[a.id] || ['', ICON_DEF];
-    return `<a class="app${g === 'All divisi' ? ' pusat' : ''}" href="${esc(a.url)}/"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${info[1]}</svg></span><span><b>${esc(a.nama)}</b>${info[0] ? `<small>${esc(info[0])}</small>` : ''}</span>${a.utama ? '<span class="tag">Utama</span>' : ''}</a>`;
+    return `<a class="app${g === 'All divisi' ? ' pusat' : ''}" href="${esc(a.url)}${a.url.includes('?') ? '' : '/'}"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${info[1]}</svg></span><span><b>${esc(a.nama)}</b>${info[0] ? `<small>${esc(info[0])}</small>` : ''}</span>${a.utama ? '<span class="tag">Utama</span>' : ''}</a>`;
   }).join('')}</div>`).join('');
 }
 
