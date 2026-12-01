@@ -64,7 +64,17 @@ const CONFIG = {
   SLA_RAW_BATCH: {
     aktif: true,
     sheet: 'sla',
-    kolom: { batch: 'Batch', nama: 'Nama', terlambat: 'Box Terlambat', waktu: 'Time Delivery' },
+    // Nama kolom distandarkan: semua variasi di file lama & baru dikenali (urutan = prioritas)
+    kolom: {
+      batch:     ['Batch'],
+      nama:      ['Nama', 'Nama_Kurir', 'Kurir', 'Nama Kurir'],
+      terlambat: ['Box Terlambat', 'sum Box Terlambat', 'sum sum Box Terlambat'],
+      waktu:     ['max Time Delivery', 'max max Time Delivery', 'Time Delivery'],
+      tanggal:   ['Date'],                         // opsional: format lama (per tanggal & sesi)
+      mode:      ['Mode', 'Branch'],               // opsional: HG / BK / GT
+      area:      ['Area']                          // opsional: nama nasional lama diawali kota
+    },
+    wajib: ['batch', 'nama', 'terlambat', 'waktu'],
     folder: [
       { wilayah: 'jabo',     id: '1tkjF0Xk58POxArJj3GZKyGy8HtbEwoTU', pola: /^(\d{2})(\d{2})_Raw Batch$/ },
       { wilayah: 'nasional', id: '15FW-0rftbvZt_pOoK3B3a-WDJSmadLq3', pola: /^NASIONAL_(\d{2})(\d{2})_Raw Batch$/ }
@@ -270,18 +280,31 @@ function isiSla_(rows, mode, dari, sampai, tz) {
       if (!sh || sh.getLastRow() < 2) continue;
       file++;
       const lastCol = sh.getLastColumn(), head = sh.getRange(1, 1, 1, lastCol).getDisplayValues()[0].map(n_);
-      const ix = {}; Object.entries(C.kolom).forEach(([k, l]) => ix[k] = head.indexOf(n_(l)));
-      if (Object.values(ix).some(i => i < 0)) { Logger.log(`SLA: kolom tidak lengkap di "${fl.getName()}", dilewati.`); continue; }
+      const ix = {};
+      Object.entries(C.kolom).forEach(([k, alias]) => { ix[k] = -1; for (const a of alias) { const i = head.indexOf(n_(a)); if (i >= 0) { ix[k] = i; break; } } });
+      const kurang = C.wajib.filter(k => ix[k] < 0);
+      if (kurang.length) { Logger.log(`SLA: "${fl.getName()}" dilewati — kolom ${kurang.join(', ')} tidak ditemukan (judul baris 1: ${head.filter(Boolean).slice(0, 8).join(' | ') || 'kosong/error'}).`); continue; }
       const lebar = Math.max(...Object.values(ix)) + 1;
       sh.getRange(2, 1, sh.getLastRow() - 1, lebar).getDisplayValues().forEach(r => {
-        const b = batch_(r[ix.batch]), nm = n_(r[ix.nama]);
-        if (!b || !nm) return;
-        const k = [f.wilayah, m[1], b, nm].join('|'), p = peta[k] || (peta[k] = { late: 0, t: [] });
+        const b = batch_(r[ix.batch]);
+        let nama = teks_(r[ix.nama]);
+        const area = ix.area >= 0 ? teks_(r[ix.area]) : '';
+        // Format nasional lama: "BaliBagus Sanjaya" → "Bagus Sanjaya"
+        if (area && nama.length > area.length && nama.toLowerCase().startsWith(area.toLowerCase())) nama = nama.slice(area.length).trim();
+        const nm = n_(nama);
+        if (!b || !nm || /^#/.test(b)) return;
+        const k = [f.wilayah, m[1], b, nm].join('|'), p = peta[k] || (peta[k] = { late: 0, t: [], hari: {} });
         p.late += angka_(r[ix.terlambat]);
-        const s = detik_(r[ix.waktu]); if (s > 0) p.t.push(s);
+        const s = detik_(r[ix.waktu]); if (!(s > 0)) return;
+        if (ix.tanggal >= 0 && teks_(r[ix.tanggal])) {
+          // Format lama: per tanggal + sesi + mode → ambil jam paling akhir per hari
+          const d = teks_(r[ix.tanggal]); p.hari[d] = Math.max(p.hari[d] || 0, s);
+        } else p.t.push(s);
       });
     }
   });
+  // Rata-rata = rata-rata jam selesai per hari (format lama) / per baris (format baru)
+  Object.values(peta).forEach(p => { p.t = p.t.concat(Object.values(p.hari)); });
   let cocok = 0;
   rows.forEach(o => {
     const p = peta[[o._w, o.bulan.slice(2, 4), o.batch, n_(o.nama)].join('|')];
@@ -317,7 +340,11 @@ function tanggal_(v, tz) {
   if (m && BLN[m[2].toLowerCase()]) return `${m[3]}-${('0' + BLN[m[2].toLowerCase()]).slice(-2)}-${('0' + m[1]).slice(-2)}`;
   return null;
 }
-function detik_(v) { const m = teks_(v).match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/); return m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+(m[3] || 0)) : 0; }
+function detik_(v) {
+  const t = teks_(v), m = t.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?/i); if (!m) return 0;
+  let h = +m[1]; if (m[4]) { const pm = m[4].toUpperCase() === 'PM'; if (pm && h < 12) h += 12; if (!pm && h === 12) h = 0; }
+  return h * 3600 + (+m[2]) * 60 + (+(m[3] || 0));
+}
 function hms_(s) { s = Math.round(s); return [Math.floor(s / 3600), Math.floor(s % 3600 / 60), s % 60].map(x => ('0' + x).slice(-2)).join(':'); }
 function jam_(v, tz) {
   if (v instanceof Date && !isNaN(v)) return Utilities.formatDate(v, tz, 'HH:mm:ss');
