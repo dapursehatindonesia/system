@@ -1,57 +1,79 @@
 /**
  * =====================================================================
  * SYNC SPREADSHEET → HEALTHY GO (Supabase)
- * Membaca sheet SLA, Complaint, dan Cost, merapikan datanya, lalu
- * mengirim ke Edge Function "sync-sheet".
+ * Menggabungkan data JABO + NASIONAL lalu mengirim ke Edge Function "sync-sheet".
+ *
+ *   Cost      = Integrated Systems › Cost (Jabo)  +  Data Dashboard Nasional › Data Dashboard
+ *   Complaint = Integrated Systems › Complaint    +  Data Dashboard Nasional › raw_complaint
+ *   SLA       = file Raw Batch bulanan › tab "sla" (Jabo "26MM_Raw Batch", Nasional "NASIONAL_26MM_Raw Batch")
+ *               → mengisi Late delivery (jumlah Box Terlambat) & Max Time (rata-rata Time Delivery)
+ *                 di setiap baris Cost (cocok berdasarkan wilayah + tahun + batch + nama).
+ *
+ * Aturan nasional: Branch = Area (kota); Total Cost = kolom "Real Cost";
+ *   Dll = Dll + Packing + Ambil Barang.
  *
  * PERSIAPAN (sekali saja):
- * 1. Isi bagian CONFIG di bawah (ID spreadsheet & nama tab).
- * 2. Project Settings (ikon gerigi) → Time zone: (GMT+07:00) Jakarta.
- * 3. Project Settings → Script properties → tambah:
- *      SYNC_TOKEN = kata sandi panjang acak (SAMA dengan secret SYNC_TOKEN di Supabase)
+ * 1. Periksa CONFIG di bawah (ID spreadsheet, nama tab, ID folder Raw Batch).
+ * 2. Project Settings → Time zone: (GMT+07:00) Jakarta.
+ * 3. Project Settings → Script properties:
+ *      SYNC_TOKEN = sama dengan secret SYNC_TOKEN di Supabase
  *      FN_URL     = https://ewifylbguovldvebgwzy.supabase.co/functions/v1/sync-sheet
- * 4. Jalankan fungsi "cekKonfigurasi" → izinkan akses → lihat hasilnya di Execution log.
- * 5. Jalankan fungsi "pasangJadwal" → sync otomatis setiap hari jam 01.00.
- * 6. Deploy → New deployment → Web app → Execute as: Me, Who has access: Anyone
- *    → salin URL Web app → isi sebagai secret APPS_SCRIPT_URL di Supabase.
- *    (Ini untuk tombol "Sinkronkan sekarang" di aplikasi Management.)
+ * 4. Jalankan "cekKonfigurasi" → izinkan akses → lihat Execution log.
+ * 5. Jalankan "pasangJadwal" → sync otomatis setiap hari jam 01.00.
+ * 6. Deploy → Web app (Execute as: Me, Anyone) → URL-nya = secret APPS_SCRIPT_URL di Supabase.
+ * Akun yang menjalankan script harus bisa membuka SEMUA spreadsheet & folder di CONFIG.
  * =====================================================================
  */
 const CONFIG = {
-  // Rentang yang disinkronkan tiap hari (sync "penuh" mengambil semua baris)
-  HARI_SLA_COMPLAINT: 60,     // 60 hari terakhir
-  BULAN_COST: 3,              // 3 bulan terakhir
-  FORMAT_TANGGAL_TEKS: 'MDY', // kalau tanggal berupa teks: 'MDY' (10/5/2026 = 5 Okt) atau 'DMY'
+  HARI_COMPLAINT: 60,         // sync harian: complaint 60 hari terakhir
+  BULAN_COST: 3,              // sync harian: cost 3 bulan terakhir
+  FORMAT_TANGGAL_TEKS: 'MDY', // tanggal berupa teks: 'MDY' (2/5/2026 = 5 Feb) atau 'DMY'
   UKURAN_BATCH: 1500,
 
   SUMBER: {
-    // SLA tidak disinkronkan lagi: performa diambil dari sheet Cost (mingguan per batch).
-    Complaint: {
-      spreadsheetId: 'ISI_ID_SPREADSHEET_COMPLAINT',
-      sheet: 'ISI_NAMA_TAB_COMPLAINT',
-      kolom: {
-        batch: 'batch', tanggal: 'date', sesi: 'menu', branch: 'branch', nama_customer: 'nama customer',
-        tipe: 'tipe complaint', keterangan: 'keterangan', nama_kurir: 'nama kurir', kode_warna: 'kode warna'
-      },
-      wajib: ['tanggal']
-    },
-    Cost: {
-      spreadsheetId: 'ISI_ID_SPREADSHEET_COST',
-      sheet: 'ISI_NAMA_TAB_COST',
-      kolom: {
-        bulan: 'Month', batch: 'Batch', nama: 'Nama', branch: 'Branch', kontrak: 'Kontrak', jabatan: 'Jabatan / Posisi',
-        area: 'Area', total_weekly: 'Total Weekly', total_cost: 'Total Cost', total_box: 'Total Box', box_hg: 'Box HG',
-        box_bk: 'Box BK', box_b2b: 'Box B2B', box_b2c: 'Box B2C', target: 'Target', kelebihan_box: 'Kelebihan Box',
-        estafet: 'Estafet', jarak: 'Jarak', parkir: 'Parkir', gedung: 'Gedung', dll: 'Dll',
-        box_gt: 'Box GT', late_delivery: 'Late delivery', max_time: 'Max Time', complaint: 'Complaint'
-      },
-      wajib: ['bulan', 'batch', 'nama']
-    }
+    Complaint: [
+      { wilayah: 'jabo', spreadsheetId: '17_RdZwGYIEUcPHG3pERtU-i-pHQDYW9oIZrnVIRrj90', sheet: 'Complaint',
+        kolom: { batch: 'batch', tanggal: 'date', sesi: 'menu', branch: 'branch', nama_customer: 'nama customer',
+                 tipe: 'tipe complaint', keterangan: 'keterangan', nama_kurir: 'nama kurir', kode_warna: 'kode warna' },
+        wajib: ['tanggal'] },
+      { wilayah: 'nasional', spreadsheetId: '1QVxkR2xV4L6e9zg9InRZDzZHUcPo7-dA1ANVLdeqRo8', sheet: 'raw_complaint',
+        kolom: { batch: 'Batch', tanggal: 'fixed_date', sesi: 'Menu', branch: 'Branch', nama_customer: 'Customer Name',
+                 tipe: 'Status', keterangan: 'Keterangan', nama_kurir: 'Kurir', kode_warna: 'Kode Warna' },
+        wajib: ['tanggal'] }
+    ],
+    Cost: [
+      { wilayah: 'jabo', spreadsheetId: '17_RdZwGYIEUcPHG3pERtU-i-pHQDYW9oIZrnVIRrj90', sheet: 'Cost',
+        kolom: { bulan: 'Month', batch: 'Batch', nama: 'Nama', branch: 'Branch', kontrak: 'Kontrak', jabatan: 'Jabatan / Posisi',
+                 area: 'Area', total_weekly: 'Total Weekly', total_cost: 'Total Cost', total_box: 'Total Box', box_hg: 'Box HG',
+                 box_bk: 'Box BK', box_gt: 'Box GT', box_b2b: 'Box B2B', box_b2c: 'Box B2C', target: 'Target', kelebihan_box: 'Kelebihan Box',
+                 estafet: 'Estafet', jarak: 'Jarak', parkir: 'Parkir', gedung: 'Gedung', dll: 'Dll',
+                 late_delivery: 'Late delivery', max_time: 'Max Time', complaint: 'Complaint' },
+        wajib: ['bulan', 'batch', 'nama'] },
+      { wilayah: 'nasional', spreadsheetId: '1QVxkR2xV4L6e9zg9InRZDzZHUcPo7-dA1ANVLdeqRo8', sheet: 'Data Dashboard',
+        branchDariArea: true,
+        kolom: { bulan: 'Month', batch: 'Batch', nama: 'Nama', kontrak: 'Kontrak', jabatan: 'Jabatan / Posisi',
+                 area: 'Area', total_weekly: 'Total Weekly', total_cost: 'Real Cost', total_box: 'Total Box', box_hg: 'Box HG',
+                 box_bk: 'Box BK', box_b2b: 'Box B2B', box_b2c: 'Box B2C', target: 'Target', kelebihan_box: 'Kelebihan box',
+                 estafet: 'Estafet', jarak: 'Jarak', parkir: 'Parkir', dll: 'Dll', packing: 'Packing', ambil_barang: 'Ambil Barang',
+                 late_delivery: 'Late delivery', max_time: 'Max Time', complaint: 'Complaint' },
+        wajib: ['bulan', 'batch', 'nama', 'area'] }
+    ]
+  },
+
+  // SLA dari file Raw Batch bulanan (dicari otomatis di folder, file bulan baru ikut terbaca)
+  SLA_RAW_BATCH: {
+    aktif: true,
+    sheet: 'sla',
+    kolom: { batch: 'Batch', nama: 'Nama', terlambat: 'Box Terlambat', waktu: 'Time Delivery' },
+    folder: [
+      { wilayah: 'jabo',     id: '1tkjF0Xk58POxArJj3GZKyGy8HtbEwoTU', pola: /^(\d{2})(\d{2})_Raw Batch$/ },
+      { wilayah: 'nasional', id: '15FW-0rftbvZt_pOoK3B3a-WDJSmadLq3', pola: /^NASIONAL_(\d{2})(\d{2})_Raw Batch$/ }
+    ]
   }
 };
 
 // ---------------------------------------------------------------------
-// MENU di spreadsheet (kalau script ini dibuka dari salah satu spreadsheet)
+// MENU & PINTU MASUK
 // ---------------------------------------------------------------------
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Healthy Go')
@@ -59,10 +81,6 @@ function onOpen() {
     .addItem('Sinkronkan penuh (semua baris)', 'syncPenuh')
     .addToUi();
 }
-
-// ---------------------------------------------------------------------
-// PINTU MASUK
-// ---------------------------------------------------------------------
 function syncNormal() { return syncSemua_('normal', null); }
 function syncPenuh() { return syncSemua_('penuh', null); }
 
@@ -79,7 +97,6 @@ function doPost(e) {
     const b = JSON.parse(e.postData.contents || '{}');
     const token = PropertiesService.getScriptProperties().getProperty('SYNC_TOKEN');
     if (!token || b.token !== token) return out_({ ok: false, error: 'Token salah.' });
-    // Jalankan di latar belakang supaya permintaan langsung selesai
     const props = PropertiesService.getScriptProperties();
     props.setProperty('ANTRIAN_MODE', b.mode === 'penuh' ? 'penuh' : 'normal');
     props.setProperty('ANTRIAN_OLEH', b.oleh || '');
@@ -105,7 +122,10 @@ function cekKonfigurasi() {
   Object.keys(CONFIG.SUMBER).forEach(nama => {
     try {
       const r = baca_(nama, 'normal');
-      Logger.log(`${nama}: ${r.rows.length} baris siap kirim, ${r.gagal} baris dilewati, rentang ${r.dari} s.d. ${r.sampai}. Contoh: ${JSON.stringify(r.rows[0] || null)}`);
+      Logger.log(`${nama}: ${r.rows.length} baris siap kirim (${r.info}), ${r.gagal} dilewati, rentang ${r.dari} s.d. ${r.sampai}.`);
+      if (r.sla) Logger.log(`  SLA Raw Batch: ${r.sla}`);
+      Logger.log('  Contoh: ' + JSON.stringify(r.rows[0] || null));
+      const nas = r.rows.find(x => x._w === 'nasional'); if (nas) Logger.log('  Contoh nasional: ' + JSON.stringify(nas));
     } catch (err) { Logger.log(`${nama}: GAGAL — ${err.message}`); }
   });
 }
@@ -116,22 +136,22 @@ function cekKonfigurasi() {
 function syncSemua_(mode, oleh) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) { Logger.log('Sync lain sedang berjalan.'); return; }
-  try {
-    Object.keys(CONFIG.SUMBER).forEach(nama => syncSatu_(nama, mode, oleh));
-  } finally { lock.releaseLock(); }
+  try { Object.keys(CONFIG.SUMBER).forEach(nama => syncSatu_(nama, mode, oleh)); }
+  finally { lock.releaseLock(); }
 }
 
 function syncSatu_(nama, mode, oleh) {
   let syncId = null;
   try {
     const r = baca_(nama, mode);
+    r.rows.forEach(o => delete o._w);
     syncId = kirim_({ action: 'mulai', sumber: nama, dari: r.dari, sampai: r.sampai, mode, oleh }).sync_id;
     for (let i = 0; i < r.rows.length; i += CONFIG.UKURAN_BATCH) {
       kirim_({ action: 'batch', sync_id: syncId, sumber: nama, rows: r.rows.slice(i, i + CONFIG.UKURAN_BATCH), gagal: i === 0 ? r.gagal : 0 });
     }
     if (!r.rows.length) kirim_({ action: 'batch', sync_id: syncId, sumber: nama, rows: [], gagal: r.gagal });
     const s = kirim_({ action: 'selesai', sync_id: syncId, sumber: nama, dari: r.dari, sampai: r.sampai, total: r.rows.length });
-    Logger.log(`${nama}: ${r.rows.length} baris terkirim, ${r.gagal} dilewati, ${s.dihapus || 0} baris lama dihapus.`);
+    Logger.log(`${nama}: ${r.rows.length} baris terkirim (${r.info}), ${r.gagal} dilewati, ${s.dihapus || 0} baris lama dihapus.${r.sla ? ' SLA: ' + r.sla : ''}`);
   } catch (err) {
     Logger.log(`${nama}: GAGAL — ${err.message}`);
     if (syncId) try { kirim_({ action: 'gagal', sync_id: syncId, pesan: err.message }); } catch (_) { }
@@ -150,82 +170,135 @@ function kirim_(payload) {
   return body;
 }
 
-/** Baca 1 sumber → { rows, gagal, dari, sampai } */
-function baca_(nama, mode) {
-  const cfg = CONFIG.SUMBER[nama];
-  const ss = SpreadsheetApp.openById(cfg.spreadsheetId);
-  const sh = ss.getSheetByName(cfg.sheet);
-  if (!sh) throw new Error(`Tab "${cfg.sheet}" tidak ditemukan.`);
-  const values = sh.getDataRange().getValues();
-  const tz = Session.getScriptTimeZone();
+const n_ = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
 
-  // Cari baris judul di 10 baris pertama
-  const n = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+/** Rentang tanggal yang disinkronkan untuk satu sumber. */
+function rentang_(nama, mode, tz) {
+  const today = new Date(), fmt = d => Utilities.formatDate(d, tz, 'yyyy-MM-dd');
+  if (mode === 'penuh') return { dari: '2000-01-01', sampai: '2100-12-31' };
+  if (nama === 'Cost') return { dari: fmt(new Date(today.getFullYear(), today.getMonth() - CONFIG.BULAN_COST + 1, 1)), sampai: fmt(new Date(today.getFullYear(), today.getMonth() + 1, 1)) };
+  return { dari: fmt(new Date(today.getTime() - CONFIG.HARI_COMPLAINT * 864e5)), sampai: fmt(today) };
+}
+
+/** Baca semua bagian (jabo + nasional) satu sumber → { rows, gagal, dari, sampai, info, sla } */
+function baca_(nama, mode) {
+  const tz = Session.getScriptTimeZone(), { dari, sampai } = rentang_(nama, mode, tz);
+  const rows = [], kunci = {}, hitungDup = {}, per = {};
+  let gagal = 0;
+  CONFIG.SUMBER[nama].forEach(bag => {
+    const r = bacaBagian_(nama, bag, tz, dari, sampai);
+    gagal += r.gagal; per[bag.wilayah] = r.rows.length;
+    r.rows.forEach(o => {
+      if (nama === 'Complaint') {
+        // Sidik jari baris (complaint tidak punya ID). Wilayah selain jabo ikut dalam sidik jari.
+        const dasar = (bag.wilayah === 'jabo' ? '' : bag.wilayah + '|') + [o.tanggal, o.sesi, o.branch, o.nama_customer, o.tipe, o.keterangan, n_(o.nama_kurir)].join('|');
+        hitungDup[dasar] = (hitungDup[dasar] || 0) + 1;
+        o.kunci = md5_(dasar + '|' + hitungDup[dasar]);
+        rows.push(o);
+      } else {
+        const k = [o.bulan, o.batch, n_(o.nama), n_(o.branch)].join('|');
+        if (k in kunci) { rows[kunci[k]] = o; return; }   // baris dobel: pakai yang terakhir
+        kunci[k] = rows.length; rows.push(o);
+      }
+    });
+  });
+  let sla = '';
+  if (nama === 'Cost' && CONFIG.SLA_RAW_BATCH.aktif) sla = isiSla_(rows, mode, dari, sampai, tz);
+  return { rows, gagal, dari, sampai, sla, info: Object.entries(per).map(([w, c]) => w + ' ' + c).join(', ') };
+}
+
+function bacaBagian_(nama, bag, tz, dari, sampai) {
+  const sh = SpreadsheetApp.openById(bag.spreadsheetId).getSheetByName(bag.sheet);
+  if (!sh) throw new Error(`[${bag.wilayah}] Tab "${bag.sheet}" tidak ditemukan.`);
+  const values = sh.getDataRange().getValues();
   let headRow = -1, idx = {};
   for (let r = 0; r < Math.min(10, values.length) && headRow < 0; r++) {
-    const heads = values[r].map(n), map = {};
-    Object.entries(cfg.kolom).forEach(([k, label]) => { const i = heads.indexOf(n(label)); if (i >= 0) map[k] = i; });
-    if (cfg.wajib.every(k => k in map)) { headRow = r; idx = map; }
+    const heads = values[r].map(n_), map = {};
+    Object.entries(bag.kolom).forEach(([k, label]) => { const i = heads.indexOf(n_(label)); if (i >= 0) map[k] = i; });
+    if (bag.wajib.every(k => k in map)) { headRow = r; idx = map; }
   }
-  if (headRow < 0) throw new Error(`Judul kolom wajib (${cfg.wajib.map(k => cfg.kolom[k]).join(', ')}) tidak ditemukan di 10 baris pertama.`);
-
-  // Rentang
-  const today = new Date(), fmt = d => Utilities.formatDate(d, tz, 'yyyy-MM-dd');
-  let dari, sampai;
-  if (mode === 'penuh') { dari = '2000-01-01'; sampai = '2100-12-31'; }
-  else if (nama === 'Cost') { const d = new Date(today.getFullYear(), today.getMonth() - CONFIG.BULAN_COST + 1, 1); dari = fmt(d); sampai = fmt(new Date(today.getFullYear(), today.getMonth() + 1, 1)); }
-  else { dari = fmt(new Date(today.getTime() - CONFIG.HARI_SLA_COMPLAINT * 864e5)); sampai = fmt(today); }
-
+  if (headRow < 0) throw new Error(`[${bag.wilayah}] Judul kolom wajib (${bag.wajib.map(k => bag.kolom[k]).join(', ')}) tidak ditemukan di tab "${bag.sheet}".`);
   const get = (row, k) => k in idx ? row[idx[k]] : '';
-  const rows = [], kunciSlaCost = {}, hitungDup = {};
-  let gagal = 0;
+  const rows = []; let gagal = 0;
   for (let r = headRow + 1; r < values.length; r++) {
     const row = values[r];
     if (row.every(c => c === '' || c === null)) continue;
     let o;
-    if (nama === 'SLA') {
-      o = { batch: teks_(get(row, 'batch')), tanggal: tanggal_(get(row, 'tanggal'), tz), sesi: teks_(get(row, 'sesi')),
-            mode: teks_(get(row, 'mode')).toUpperCase(), nama_kurir: teks_(get(row, 'nama_kurir')), max_time: jam_(get(row, 'max_time'), tz),
-            qty_box: angka_(get(row, 'qty_box')), box_terlambat: angka_(get(row, 'box_terlambat')) };
-      if (!o.tanggal || !o.nama_kurir || !o.sesi || !o.mode) { gagal++; continue; }
-      if (o.tanggal < dari || o.tanggal > sampai) continue;
-      const k = [o.tanggal, o.sesi, o.mode, n(o.nama_kurir)].join('|');
-      if (k in kunciSlaCost) { rows[kunciSlaCost[k]] = o; continue; }   // baris dobel: pakai yang terakhir
-      kunciSlaCost[k] = rows.length;
-    } else if (nama === 'Complaint') {
+    if (nama === 'Complaint') {
       o = { batch: batch_(get(row, 'batch')), tanggal: tanggal_(get(row, 'tanggal'), tz), sesi: teks_(get(row, 'sesi')), branch: teks_(get(row, 'branch')),
             nama_customer: teks_(get(row, 'nama_customer')), tipe: teks_(get(row, 'tipe')), keterangan: teks_(get(row, 'keterangan')),
             nama_kurir: teks_(get(row, 'nama_kurir')), kode_warna: teks_(get(row, 'kode_warna')) };
-      if (!o.tanggal) { gagal++; continue; }   // complaint tanpa nama kurir tetap disimpan
+      if (!o.tanggal) { gagal++; continue; }
       if (o.tanggal < dari || o.tanggal > sampai) continue;
-      // Sidik jari baris (complaint tidak punya ID). Baris identik diberi nomor urut.
-      const dasar = [o.tanggal, o.sesi, o.branch, o.nama_customer, o.tipe, o.keterangan, n(o.nama_kurir)].join('|');
-      hitungDup[dasar] = (hitungDup[dasar] || 0) + 1;
-      o.kunci = md5_(dasar + '|' + hitungDup[dasar]);
     } else {
       o = { bulan: bulan_(get(row, 'bulan'), tz), batch: batch_(get(row, 'batch')), nama: teks_(get(row, 'nama')), branch: teks_(get(row, 'branch')),
             kontrak: teks_(get(row, 'kontrak')), jabatan: teks_(get(row, 'jabatan')), area: teks_(get(row, 'area')) };
+      if (bag.branchDariArea || !o.branch) o.branch = o.branch || o.area;
       ['total_weekly', 'total_cost', 'total_box', 'box_hg', 'box_bk', 'box_gt', 'box_b2b', 'box_b2c', 'target', 'kelebihan_box', 'estafet', 'jarak', 'parkir', 'gedung', 'dll', 'late_delivery', 'complaint']
         .forEach(k => o[k] = angka_(get(row, k)));
+      o.dll += angka_(get(row, 'packing')) + angka_(get(row, 'ambil_barang'));
       o.max_time = jam_(get(row, 'max_time'), tz);
       if (o.max_time === '00:00:00') o.max_time = null;   // 0:00:00 = tidak ada pengiriman
       if (!o.bulan || !o.batch || !o.nama) { gagal++; continue; }
       if (o.bulan < dari || o.bulan > sampai) continue;
-      const k = [o.bulan, o.batch, n(o.nama), n(o.branch)].join('|');
-      if (k in kunciSlaCost) { rows[kunciSlaCost[k]] = o; continue; }
-      kunciSlaCost[k] = rows.length;
     }
+    o._w = bag.wilayah;
     rows.push(o);
   }
-  return { rows, gagal, dari, sampai };
+  return { rows, gagal };
+}
+
+/**
+ * Isi Late delivery & Max Time setiap baris Cost dari tab "sla" file Raw Batch bulanan.
+ * Late = jumlah Box Terlambat; Max Time = rata-rata Time Delivery (00:00 diabaikan).
+ * Baris yang tidak ditemukan di Raw Batch tetap memakai nilai dari sheet Cost.
+ */
+function isiSla_(rows, mode, dari, sampai, tz) {
+  const C = CONFIG.SLA_RAW_BATCH, peta = {};
+  const bulanMin = mode === 'penuh' ? '0000-00' : Utilities.formatDate(new Date(new Date(dari).getFullYear(), new Date(dari).getMonth() - 1, 1), tz, 'yyyy-MM');
+  const bulanMax = sampai.slice(0, 7);
+  let file = 0;
+  C.folder.forEach(f => {
+    const it = DriveApp.getFolderById(f.id).getFiles();
+    while (it.hasNext()) {
+      const fl = it.next(), m = fl.getName().match(f.pola);
+      if (!m || fl.getMimeType() !== MimeType.GOOGLE_SHEETS) continue;
+      const bln = '20' + m[1] + '-' + m[2];
+      if (bln < bulanMin || bln > bulanMax) continue;
+      const ss = SpreadsheetApp.openById(fl.getId());
+      const sh = ss.getSheets().find(s => n_(s.getName()) === n_(C.sheet));
+      if (!sh || sh.getLastRow() < 2) continue;
+      file++;
+      const lastCol = sh.getLastColumn(), head = sh.getRange(1, 1, 1, lastCol).getDisplayValues()[0].map(n_);
+      const ix = {}; Object.entries(C.kolom).forEach(([k, l]) => ix[k] = head.indexOf(n_(l)));
+      if (Object.values(ix).some(i => i < 0)) { Logger.log(`SLA: kolom tidak lengkap di "${fl.getName()}", dilewati.`); continue; }
+      const lebar = Math.max(...Object.values(ix)) + 1;
+      sh.getRange(2, 1, sh.getLastRow() - 1, lebar).getDisplayValues().forEach(r => {
+        const b = batch_(r[ix.batch]), nm = n_(r[ix.nama]);
+        if (!b || !nm) return;
+        const k = [f.wilayah, m[1], b, nm].join('|'), p = peta[k] || (peta[k] = { late: 0, t: [] });
+        p.late += angka_(r[ix.terlambat]);
+        const s = detik_(r[ix.waktu]); if (s > 0) p.t.push(s);
+      });
+    }
+  });
+  let cocok = 0;
+  rows.forEach(o => {
+    const p = peta[[o._w, o.bulan.slice(2, 4), o.batch, n_(o.nama)].join('|')];
+    if (!p) return;
+    cocok++;
+    o.late_delivery = p.late;
+    o.max_time = p.t.length ? hms_(p.t.reduce((a, x) => a + x, 0) / p.t.length) : null;
+  });
+  return `${file} file dibaca, ${cocok} baris cost terisi dari Raw Batch`;
 }
 
 // ---------------------------------------------------------------------
 // PERAPI DATA
 // ---------------------------------------------------------------------
+function teks_(v) { return String(v === null || v === undefined ? '' : v).trim().replace(/\s+/g, ' '); }
 /** Batch angka disamakan jadi 2 digit: 4 / "4" / "04" → "04". Teks lain (mis. Payroll) apa adanya. */
 function batch_(v) { const s = teks_(v); return /^\d+$/.test(s) ? ('0' + Number(s)).slice(-Math.max(2, String(Number(s)).length)) : s; }
-function teks_(v) { return String(v === null || v === undefined ? '' : v).trim().replace(/\s+/g, ' '); }
 function angka_(v) {
   if (typeof v === 'number') return v;
   const s = String(v || '').trim(); if (!s) return 0;
@@ -239,18 +312,26 @@ function tanggal_(v, tz) {
   if (m) return `${m[1]}-${('0' + m[2]).slice(-2)}-${('0' + m[3]).slice(-2)}`;
   m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/);
   if (m) { const [a, b] = CONFIG.FORMAT_TANGGAL_TEKS === 'DMY' ? [m[2], m[1]] : [m[1], m[2]]; return `${m[3]}-${('0' + a).slice(-2)}-${('0' + b).slice(-2)}`; }
+  const BLN = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, mei: 5, jun: 6, jul: 7, aug: 8, agu: 8, agt: 8, sep: 9, oct: 10, okt: 10, nov: 11, dec: 12, des: 12 };
+  m = s.match(/^(\d{1,2})[\s\-]([A-Za-z]{3})[A-Za-z]*[\s\-](\d{4})$/);   // 02-Feb-2026
+  if (m && BLN[m[2].toLowerCase()]) return `${m[3]}-${('0' + BLN[m[2].toLowerCase()]).slice(-2)}-${('0' + m[1]).slice(-2)}`;
   return null;
 }
+function detik_(v) { const m = teks_(v).match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/); return m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+(m[3] || 0)) : 0; }
+function hms_(s) { s = Math.round(s); return [Math.floor(s / 3600), Math.floor(s % 3600 / 60), s % 60].map(x => ('0' + x).slice(-2)).join(':'); }
 function jam_(v, tz) {
-  if (v instanceof Date && !isNaN(v)) return Utilities.formatDate(v, tz, 'HH:mm:ss');   // "12/30/1899 16:50:59" → 16:50:59
+  if (v instanceof Date && !isNaN(v)) return Utilities.formatDate(v, tz, 'HH:mm:ss');
   const m = teks_(v).match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
   return m ? `${('0' + m[1]).slice(-2)}:${m[2]}:${m[3] || '00'}` : null;
 }
+/** Bulan → yyyy-mm-01. Menerima: 2601 · "01. Jan-26" · "10. October 2026" · tanggal. */
 function bulan_(v, tz) {
   if (v instanceof Date && !isNaN(v)) return Utilities.formatDate(v, tz, 'yyyy-MM') + '-01';
   const s = teks_(v);
-  const m = s.match(/^(\d{2})(\d{2})$/);                // 2601 → 2026-01-01
+  let m = s.match(/^(\d{2})(\d{2})$/);
   if (m && +m[2] >= 1 && +m[2] <= 12) return `20${m[1]}-${m[2]}-01`;
+  m = s.match(/^(\d{1,2})\.\s*[A-Za-z]+[\s\-](\d{2}|\d{4})$/);
+  if (m && +m[1] >= 1 && +m[1] <= 12) return `${m[2].length === 2 ? '20' + m[2] : m[2]}-${('0' + m[1]).slice(-2)}-01`;
   const t = tanggal_(s, tz); return t ? t.slice(0, 7) + '-01' : null;
 }
 function md5_(s) {
