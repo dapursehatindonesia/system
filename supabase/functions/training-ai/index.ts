@@ -557,6 +557,11 @@ Gunakan Bahasa Indonesia, tanpa pembuka atau penutup.`;
 const PROMPT_GAMBAR = `Kamu menyalin gambar materi training perusahaan katering Healthy Go menjadi teks untuk basis pengetahuan Chat AI.
 1. Salin semua tulisan yang terlihat di gambar apa adanya.
 2. Jelaskan singkat isi/maksud gambar (mis. standar seragam, langkah kerja, contoh benar/salah).
+3. KHUSUS jadwal / daftar menu: tulis SATU bagian per tanggal dengan format persis:
+   ## Menu <Hari>, <tanggal> <Bulan> <tahun>   (contoh: ## Menu Rabu, 2 Desember 2026)
+   lalu satu baris per sesi, contoh "Lunch: Nasi merah, ayam bakar, tumis buncis" dan "Dinner: …".
+   Tulis tanggal lengkap di setiap bagian. Kalau tahun tidak tertulis, pakai tahun dari judul/periode; kalau tidak ada juga, pakai tahun {{TAHUN}}.
+   Kalau gambar hanya menulis hari tanpa tanggal, tulis harinya saja dan beri catatan "(tanggal tidak tertulis)".
 Jangan menebak hal yang tidak terlihat. Bahasa Indonesia, tanpa pembuka atau penutup.`;
 
 async function ekstrakSatu(row: { id: string; judul: string; file_url: string; sumber: string }) {
@@ -572,7 +577,8 @@ async function ekstrakSatu(row: { id: string; judul: string; file_url: string; s
   const bagianFile = bytes.length > MAX_INLINE
     ? { file_data: { mime_type: mime, file_uri: await unggahGemini(bytes, mime, row.judul) } }
     : { inline_data: { mime_type: mime, data: encodeBase64(bytes) } };
-  const prompt = mime === "application/pdf" ? PROMPT_PDF : PROMPT_GAMBAR;
+  const prompt = (mime === "application/pdf" ? PROMPT_PDF + "\nKhusus jadwal / daftar menu: satu bagian per tanggal, format \"## Menu <Hari>, <tanggal> <Bulan> <tahun>\", lalu satu baris per sesi (Lunch: …, Dinner: …)." : PROMPT_GAMBAR)
+    .replace("{{TAHUN}}", String(hariWib(0).getUTCFullYear()));
   const g = await gemini(MODEL_EKSTRAK, {
     contents: [{ role: "user", parts: [bagianFile, { text: `Judul materi: ${row.judul}\n\n${prompt}` }] }],
     generationConfig: { temperature: 0.1, maxOutputTokens: 16000 },
@@ -616,6 +622,64 @@ async function aksiEkstrak(req: Request, body: Record<string, unknown>) {
 }
 
 // ---------------------------------------------------------------------
+// Tanggal (WIB) — untuk pertanyaan "menu hari ini / besok / Senin / tanggal 5"
+// ---------------------------------------------------------------------
+const HARI = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+const BULAN = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+const BULAN_ALIAS = [["jan", "januari", "january"], ["feb", "februari", "february", "pebruari"], ["mar", "maret", "march"], ["apr", "april"],
+  ["mei", "may"], ["jun", "juni", "june"], ["jul", "juli", "july"], ["agu", "agt", "agus", "agustus", "aug", "august"],
+  ["sep", "sept", "september"], ["okt", "oktober", "oct", "october"], ["nov", "nopember", "november"], ["des", "desember", "dec", "december"]];
+
+/** Tanggal WIB hari ini + n hari (objek Date berisi y/m/d di UTC) */
+function hariWib(n: number): Date {
+  const w = new Date(Date.now() + 7 * 3600e3);
+  return new Date(Date.UTC(w.getUTCFullYear(), w.getUTCMonth(), w.getUTCDate() + n));
+}
+const labelTanggal = (d: Date) => `${HARI[d.getUTCDay()]}, ${d.getUTCDate()} ${BULAN[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+
+/** Tanggal yang dimaksud pertanyaan. Tanpa keterangan → hari ini. */
+function tanggalDitanya(message: string): Date {
+  const t = normalize(message), hari = hariWib(0);
+  if (/\blusa\b/.test(t)) return hariWib(2);
+  if (/\bbesok\b|\bbsk\b|\btomorrow\b/.test(t)) return hariWib(1);
+  if (/\bkemarin\b|\bkmrn\b|\byesterday\b/.test(t)) return hariWib(-1);
+  // "2 des", "2 desember 2026"
+  for (let m = 0; m < 12; m++) {
+    const r = t.match(new RegExp(`\\b(\\d{1,2}) (?:${BULAN_ALIAS[m].join("|")})\\b(?: (\\d{4}))?`));
+    if (r) return new Date(Date.UTC(r[2] ? +r[2] : hari.getUTCFullYear(), m, +r[1]));
+  }
+  // "2/12", "02-12-2026"
+  const num = message.match(/\b(\d{1,2})[\/.-](\d{1,2})(?:[\/.-](\d{2,4}))?\b/);
+  if (num && +num[2] >= 1 && +num[2] <= 12) { const y = num[3] ? (num[3].length === 2 ? 2000 + +num[3] : +num[3]) : hari.getUTCFullYear(); return new Date(Date.UTC(y, +num[2] - 1, +num[1])); }
+  // "tanggal 5" / "tgl 5"
+  const tg = t.match(/\b(?:tanggal|tgl) (\d{1,2})\b/);
+  if (tg) return new Date(Date.UTC(hari.getUTCFullYear(), hari.getUTCMonth(), +tg[1]));
+  // "senin", "jumat depan"
+  for (let i = 0; i < 7; i++) {
+    if (new RegExp(`\\b${normalize(HARI[i])}\\b`).test(t) || (i === 5 && /\bjum at\b/.test(t))) {
+      let selisih = (i - hari.getUTCDay() + 7) % 7;
+      if (/\bdepan\b/.test(t) && selisih === 0) selisih = 7;
+      if (/\b(lalu|kemarin)\b/.test(t)) selisih -= 7;
+      return hariWib(selisih);
+    }
+  }
+  return hari;
+}
+
+/** Apakah teks memuat tanggal d (mis. "2 Desember 2026", "2 Des", "02/12/2026", "2026-12-02") */
+function memuatTanggal(teks: string, d: Date): boolean {
+  const s = teks.toLowerCase(), D = d.getUTCDate(), M = d.getUTCMonth() + 1, Y = d.getUTCFullYear();
+  const tahunLain = (str: string) => { const y = str.match(/\b(20\d{2})\b/); return y && +y[1] !== Y; };
+  const nama = new RegExp(`(?:^|[^0-9])0?${D}\\s*(?:${BULAN_ALIAS[M - 1].join("|")})\\b[^\\n]{0,6}`, "g");
+  for (const m of s.match(nama) ?? []) if (!tahunLain(m)) return true;
+  const angka = new RegExp(`(?:^|[^0-9])0?${D}[\\/.-]0?${M}(?:[\\/.-](\\d{2,4}))?(?![0-9])`, "g");
+  let r: RegExpExecArray | null;
+  while ((r = angka.exec(s))) { if (!r[1] || +r[1] === Y || +r[1] === Y % 100) return true; }
+  return s.includes(`${Y}-${String(M).padStart(2, "0")}-${String(D).padStart(2, "0")}`);
+}
+const tanyaMenu = (message: string) => /\bmenu\b|\bmenunya\b|\bmakan (siang|malam)\b/.test(normalize(message)) && !/\bmenu (ask|chat|training|lms|aplikasi|absen)\b/.test(normalize(message));
+
+// ---------------------------------------------------------------------
 // Chat
 // ---------------------------------------------------------------------
 async function aksiChat(req: Request, body: Record<string, unknown>) {
@@ -635,7 +699,15 @@ async function aksiChat(req: Request, body: Record<string, unknown>) {
   if (!role) throw new Fail(400, "Role tidak valid. Pilih role kamu dulu.");
 
   const daftar = await pengetahuan(divisi);
-  const hasil = cariPengetahuan(daftar, message, role.kode, 5);
+  const hariIni = hariWib(0), ditanya = tanggalDitanya(message), menu = tanyaMenu(message);
+  let hasil = cariPengetahuan(daftar, message, role.kode, 5);
+  if (menu) {
+    // Pertanyaan menu: hanya jadwal yang memuat tanggal yang ditanyakan
+    const cocok = daftar.filter((c) => memuatTanggal(c.judul + "\n" + c.isi, ditanya));
+    if (!cocok.length) return { answer: `Daftar menu untuk ${labelTanggal(ditanya)} belum diupload.` };
+    hasil = cocok.map((c) => ({ c, skor: (/menu|lunch|dinner|breakfast|sarapan/i.test(c.judul + c.isi) ? 10 : 0) + (cariPengetahuan([c], message, role.kode, 1)[0]?.skor ?? 0) }))
+      .sort((a, b) => b.skor - a.skor).slice(0, 4);
+  }
   const skorTop = hasil[0]?.skor ?? 0;
   // Di luar cakupan (tanpa kata operasional & tidak cocok dengan materi) → tolak tanpa memanggil Gemini
   if (!adaKataScope(message) && skorTop < 2) {
@@ -663,6 +735,8 @@ async function aksiChat(req: Request, body: Record<string, unknown>) {
     .replace("{{TOPIK}}", divisi === "DLV" ? TOPIK_DLV : TOPIK_UMUM)
     .replace("{{ROLE_LABEL}}", role.nama)
     .replace("{{ROLE_INSTRUCTION}}", instruksi)
+    + `\n\nTANGGAL HARI INI (WIB): ${labelTanggal(hariIni)}.`
+    + (menu ? `\nPertanyaan ini tentang MENU untuk ${labelTanggal(ditanya)}. Jawab HANYA dari jadwal yang tanggalnya ${labelTanggal(ditanya)}; sebutkan per sesi (mis. Lunch, Dinner) dalam daftar singkat. Jangan memakai menu tanggal lain. Kalau tanggal itu tidak ada di materi, jawab persis: "Daftar menu untuk ${labelTanggal(ditanya)} belum diupload."` : "")
     + "\n\nMATERI TRAINING YANG RELEVAN:\n" + konteks;
 
   const g = await gemini(MODEL_CHAT, {
