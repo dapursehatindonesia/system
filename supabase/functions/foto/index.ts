@@ -42,6 +42,7 @@ const db = createClient(URL_, SECRET, { auth: { persistSession: false, autoRefre
 class Fail extends Error { constructor(public status: number, msg: string) { super(msg); } }
 const json = (s: number, b: unknown) => new Response(JSON.stringify(b), { status: s, headers: { ...CORS, 'Content-Type': 'application/json' } });
 const tunggu = (ms: number) => new Promise((r) => setTimeout(r, ms));
+// Token Google & ID folder disimpan di memori selama instance function hidup → upload berikutnya lebih cepat.
 
 // ---------------------------------------------------------------------
 // Google Drive API
@@ -83,11 +84,14 @@ async function drive(url: string, init: RequestInit = {}): Promise<Response> {
   throw new Fail(502, 'Google Drive gagal: ' + last);
 }
 
-/** ID folder bertingkat; dibuat kalau belum ada, dicatat di foto_folders. */
+/** ID folder bertingkat; dibuat kalau belum ada, dicatat di foto_folders (+ disimpan di memori instance). */
+const folderCache = new Map<string, string>();
 async function folderId(parts: string[]): Promise<string> {
   const key = parts.join('/');
+  const ada = folderCache.get(key);
+  if (ada) return ada;
   const { data } = await db.from('foto_folders').select('drive_id').eq('key', key).maybeSingle();
-  if (data) return data.drive_id;
+  if (data) { folderCache.set(key, data.drive_id); return data.drive_id; }
   const parent = parts.length > 1 ? await folderId(parts.slice(0, -1)) : 'root';
   const name = parts[parts.length - 1];
   const q = `name='${name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' and mimeType='${FOLDER_MIME}' and trashed=false and '${parent}' in parents`;
@@ -103,7 +107,26 @@ async function folderId(parts: string[]): Promise<string> {
   await db.from('foto_folders').upsert({ key, drive_id: id }, { onConflict: 'key', ignoreDuplicates: true });
   const { data: tetap } = await db.from('foto_folders').select('drive_id').eq('key', key).single();
   if (tetap && tetap.drive_id !== id) drive(`https://www.googleapis.com/drive/v3/files/${id}`, { method: 'DELETE' }).catch(() => {}); // folder kembar
-  return tetap?.drive_id ?? id;
+  const hasil = tetap?.drive_id ?? id;
+  folderCache.set(key, hasil);
+  return hasil;
+}
+
+/** Folder LMS dibuka "siapa saja yang punya link" sekali saja; file di dalamnya ikut terbuka. */
+const folderPublik = new Set<string>();
+async function pastikanPublik(id: string) {
+  if (folderPublik.has(id)) return;
+  await drive(`https://www.googleapis.com/drive/v3/files/${id}/permissions?fields=id`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'reader', type: 'anyone' }),
+  });
+  folderPublik.add(id);
+}
+/** Jalankan di latar belakang setelah respons dikirim (tidak menahan pengguna). */
+function latar(p: Promise<unknown>) {
+  const tangkap = p.catch((e) => console.error('latar:', e));
+  // deno-lint-ignore no-explicit-any
+  const rt = (globalThis as any).EdgeRuntime;
+  if (rt?.waitUntil) rt.waitUntil(tangkap);
 }
 
 async function simpanFile(name: string, mime: string, bytes: Uint8Array, parent: string): Promise<string> {
@@ -122,13 +145,24 @@ async function simpanFile(name: string, mime: string, bytes: Uint8Array, parent:
 // ---------------------------------------------------------------------
 // Aksi
 // ---------------------------------------------------------------------
+/** Cek login. getClaims memverifikasi token secara lokal (tanpa panggilan jaringan) bila project memakai JWT signing keys. */
 async function pengguna(req: Request) {
   const t = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
   if (!t) throw new Fail(401, 'Silakan login terlebih dahulu.');
-  const { data: { user } } = await db.auth.getUser(t);
-  if (!user) throw new Fail(401, 'Sesi tidak valid. Silakan login ulang.');
-  return { user, token: t };
+  let id = '';
+  try {
+    // deno-lint-ignore no-explicit-any
+    const { data, error } = await (db.auth as any).getClaims(t);
+    if (!error && data?.claims?.sub && data.claims.role === 'authenticated') id = data.claims.sub;
+  } catch (_) { /* versi lama: pakai getUser */ }
+  if (!id) {
+    const { data: { user } } = await db.auth.getUser(t);
+    if (!user) throw new Fail(401, 'Sesi tidak valid. Silakan login ulang.');
+    id = user.id;
+  }
+  return { user: { id }, token: t };
 }
+const klienPengguna = (t: string) => createClient(URL_, PUB, { global: { headers: { Authorization: `Bearer ${t}` } }, auth: { persistSession: false, autoRefreshToken: false } });
 
 /** Cek isi file benar-benar gambar (bukan hanya label mime). */
 function benarGambar(b: Uint8Array, mime: string) {
@@ -139,21 +173,22 @@ function benarGambar(b: Uint8Array, mime: string) {
 }
 
 async function unggah(req: Request, b: Record<string, unknown>) {
-  const { user } = await pengguna(req);
-  const { data: prof } = await db.from('profiles').select('aktif').eq('id', user.id).maybeSingle();
-  if (!prof?.aktif) throw new Fail(403, 'Akun tidak aktif.');
   const bucket = String(b.bucket ?? ''), mime = String(b.mime ?? 'image/jpeg');
+  const bulan = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 7);   // bulan WIB
+  // Login, status akun, dan folder tujuan dicek bersamaan
+  const [{ user }, parent] = await Promise.all([pengguna(req), (bucket in MAX && bucket.startsWith('foto-')) ? folderId([ROOT, bucket, bulan]) : Promise.resolve('')]);
+  const profP = db.from('profiles').select('aktif').eq('id', user.id).maybeSingle();
   if (!(bucket in MAX) || !bucket.startsWith('foto-')) throw new Fail(400, 'Jenis foto tidak dikenal.');
   if (!MIME.includes(mime)) throw new Fail(400, 'File harus berupa foto (JPG, PNG, atau WEBP).');
   let bytes: Uint8Array;
   try { bytes = decodeBase64(String(b.data ?? '')); } catch { throw new Fail(400, 'Data foto rusak. Ambil ulang fotonya.'); }
   if (!bytes.length || !benarGambar(bytes, mime)) throw new Fail(400, 'File bukan foto yang valid. Ambil ulang fotonya.');
   if (bytes.length > MAX[bucket]) throw new Fail(413, `Foto terlalu besar (maksimal ${MAX[bucket] / 1024 / 1024} MB).`);
+  const { data: prof } = await profP;
+  if (!prof?.aktif) throw new Fail(403, 'Akun tidak aktif.');
 
   const nama = String(b.nama ?? 'foto.jpg').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
   const path = `${user.id}/${nama}`;
-  const bulan = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 7);   // bulan WIB
-  const parent = await folderId([ROOT, bucket, bulan]);
   const id = await simpanFile(path.replace('/', '_'), mime, bytes, parent);
 
   const { error } = await db.from('foto_files').insert({ path, bucket, owner_id: user.id, drive_id: id, ukuran: bytes.length });
@@ -166,26 +201,30 @@ async function unggah(req: Request, b: Record<string, unknown>) {
 
 /** Gambar gallery LMS: disimpan di Drive lalu dibuka untuk siapa saja yang punya link (materi training, bukan data pribadi). */
 async function unggahLms(req: Request, b: Record<string, unknown>) {
-  const { token: t } = await pengguna(req);
   const divisi = String(b.divisi ?? '').toUpperCase(), mime = String(b.mime ?? 'image/jpeg');
   if (!/^[A-Z0-9_-]{1,20}$/.test(divisi)) throw new Fail(400, 'Divisi tidak valid.');
   if (!PUB) throw new Fail(500, 'Publishable key belum diatur. Tambahkan secret HG_PUBLISHABLE_KEY.');
-  const sbUser = createClient(URL_, PUB, { global: { headers: { Authorization: `Bearer ${t}` } }, auth: { persistSession: false } });
-  const { data: boleh } = await sbUser.rpc('lms_kelola', { p_div: divisi });
-  if (boleh !== true) throw new Fail(403, 'Anda tidak punya akses mengelola LMS divisi ini.');
   const pdf = mime === 'application/pdf';
+  // Login + folder tujuan bersamaan, lalu hak kelola LMS
+  const [{ token: t }, parent] = await Promise.all([pengguna(req), folderId([ROOT, pdf ? 'lms-modul' : 'lms-gallery', divisi])]);
+  const bolehP = klienPengguna(t).rpc('lms_kelola', { p_div: divisi });
+  const publikP = pastikanPublik(parent).catch(() => null);
   if (!pdf && !MIME.includes(mime)) throw new Fail(400, 'File harus berupa gambar (JPG, PNG, WEBP) atau PDF.');
   let bytes: Uint8Array;
   try { bytes = decodeBase64(String(b.data ?? '')); } catch { throw new Fail(400, 'Data file rusak.'); }
   const benar = pdf ? (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) : benarGambar(bytes, mime);
   if (!bytes.length || !benar) throw new Fail(400, pdf ? 'File bukan PDF yang valid.' : 'File bukan gambar yang valid.');
   if (bytes.length > MAX[pdf ? 'lms-modul' : 'lms-gallery']) throw new Fail(413, pdf ? 'PDF terlalu besar (maksimal 15 MB). Kompres atau pecah per bab.' : 'Gambar terlalu besar (maksimal 5 MB).');
+  const { data: boleh } = await bolehP;
+  if (boleh !== true) throw new Fail(403, 'Anda tidak punya akses mengelola LMS divisi ini.');
   const nama = String(b.nama ?? (pdf ? 'modul.pdf' : 'gambar.jpg')).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
-  const parent = await folderId([ROOT, pdf ? 'lms-modul' : 'lms-gallery', divisi]);
+  const folderOk = await publikP;
   const id = await simpanFile(`${Date.now()}_${nama}`, mime, bytes, parent);
-  await drive(`https://www.googleapis.com/drive/v3/files/${id}/permissions`, {
+  const izinFile = drive(`https://www.googleapis.com/drive/v3/files/${id}/permissions?fields=id`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'reader', type: 'anyone' }),
   });
+  // Folder sudah publik → file ikut terbuka; izin per file cukup di latar belakang sebagai cadangan
+  if (folderOk === null) await izinFile; else latar(izinFile);
   return { url: pdf ? `https://drive.google.com/file/d/${id}/view` : `https://drive.google.com/thumbnail?id=${id}&sz=w1600` };
 }
 
@@ -194,14 +233,13 @@ async function lihat(req: Request, b: Record<string, unknown>) {
   const bucket = String(b.bucket ?? ''), path = String(b.path ?? '');
   if (!(bucket in MAX) || !/^[0-9a-f-]{36}\/[A-Za-z0-9._-]+$/.test(path)) throw new Fail(400, 'Alamat foto tidak valid.');
   const folder = path.split('/')[0];
-  if (folder !== user.id) {
-    if (!PUB) throw new Fail(500, 'Publishable key belum diatur. Tambahkan secret HG_PUBLISHABLE_KEY.');
-    // Cek hak lihat sebagai pengguna itu sendiri (aturan sama dengan database)
-    const sbUser = createClient(URL_, PUB, { global: { headers: { Authorization: `Bearer ${t}` } }, auth: { persistSession: false } });
-    const { data: boleh } = await sbUser.rpc('foto_boleh', { p_bucket: bucket, p_folder: folder });
-    if (boleh !== true) throw new Fail(403, 'Anda tidak punya akses ke foto ini.');
-  }
-  const { data: row } = await db.from('foto_files').select('drive_id').eq('path', path).eq('bucket', bucket).maybeSingle();
+  if (folder !== user.id && !PUB) throw new Fail(500, 'Publishable key belum diatur. Tambahkan secret HG_PUBLISHABLE_KEY.');
+  // Hak lihat (aturan sama dengan database) & lokasi file dicek bersamaan
+  const [cek, { data: row }] = await Promise.all([
+    folder === user.id ? Promise.resolve({ data: true }) : klienPengguna(t).rpc('foto_boleh', { p_bucket: bucket, p_folder: folder }),
+    db.from('foto_files').select('drive_id').eq('path', path).eq('bucket', bucket).maybeSingle(),
+  ]);
+  if (cek.data !== true) throw new Fail(403, 'Anda tidak punya akses ke foto ini.');
   if (!row) return { legacy: true };
   const r = await drive(`https://www.googleapis.com/drive/v3/files/${row.drive_id}?alt=media`);
   const mime = (r.headers.get('content-type') ?? 'image/jpeg').split(';')[0];

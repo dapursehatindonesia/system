@@ -28,9 +28,14 @@ window.HGFoto = (() => {
     const r = await panggil({ action: 'unggah', bucket, nama, mime: blob.type || 'image/jpeg', data: await keBase64(blob) });
     return r.path;
   }
-  async function url(bucket, path) {
-    if (!path) return null;
-    if (cache.has(path)) return cache.get(path);
+  const jalan = new Map();   // permintaan yang sedang berjalan (klik dobel tidak memanggil 2x)
+  function url(bucket, path) {
+    if (!path) return Promise.resolve(null);
+    if (cache.has(path)) return Promise.resolve(cache.get(path));
+    if (!jalan.has(path)) jalan.set(path, ambil(bucket, path).finally(() => jalan.delete(path)));
+    return jalan.get(path);
+  }
+  async function ambil(bucket, path) {
     const r = await panggil({ action: 'lihat', bucket, path });
     let u = r.url || null;
     if (r.legacy) {   // foto lama di Supabase Storage

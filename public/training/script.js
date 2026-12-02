@@ -483,7 +483,7 @@ function renderGallery(){
   galleryGrid.innerHTML=list.map(item=>`
     <article class="gallery-card">
       <div class="gallery-image-wrap">
-        <img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.title || 'Gallery')}" onerror="this.style.opacity='0.15';">
+        <img src="${escapeHtml(item.image)}" data-full="${escapeHtml(String(item.image).replace(/([?&]sz=)w\d+/, '$1w2400'))}" data-judul="${escapeHtml([item.title, item.period, item.name].filter(Boolean).join(' · ') || 'Gallery')}" alt="${escapeHtml(item.title || 'Gallery')}" loading="lazy" tabindex="0" title="Klik untuk memperbesar" style="cursor:zoom-in" onerror="this.style.opacity='0.15';">
       </div>
       <div class="gallery-card-body">
         ${item.period ? `<span class="gallery-period">${escapeHtml(item.period)}</span>` : ''}
@@ -494,6 +494,7 @@ function renderGallery(){
     </article>`).join('');
 }
 
+if(window.HGLightbox && galleryGrid) HGLightbox.pasang(galleryGrid, '.gallery-image-wrap img');
 function setGalleryCategory(category){
   currentGalleryCategory=category;
   renderGallery();
