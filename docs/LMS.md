@@ -45,3 +45,10 @@ AI Knowledges (bahan Chat AI) diambil dari tabel `lms_ai_pengetahuan`. Tabel ini
 - Chat AI tampil kalau **Chat AI = Tampilkan** di tab Divisi. Role mengikuti tab Role divisi itu.
 - Link Drive harus dibagikan "Siapa saja yang memiliki link". PDF yang di-upload lewat form modul otomatis begitu (maks. 15 MB).
 - Secret opsional: `GEMINI_MODEL`, `GEMINI_MODEL_EKSTRAK`, `SITE_URL` (untuk gambar gallery berupa path lokal).
+
+### Jadwal menu harian
+- Upload foto/PDF jadwal menu ke **Gallery** (mis. kategori "Jadwal Menu"). Pastikan tanggal, sesi, dan menu tertulis di gambar.
+- Saat dibaca, AI menulis satu bagian per tanggal: `## Menu Rabu, 2 Desember 2026` lalu `Lunch: …`, `Dinner: …`.
+- Chat AI tahu tanggal hari ini (WIB). "menu hari ini / besok / kemarin / Senin / tanggal 5 / 3 Des / 03/12" diterjemahkan ke tanggal.
+- Pertanyaan menu hanya dijawab dari jadwal yang memuat tanggal itu. Kalau tidak ada: "Daftar menu untuk <tanggal> belum diupload." (tanpa memakai kuota Gemini).
+- Gambar jadwal yang sudah terbaca sebelum fitur ini: tekan **Baca ulang** di AI Knowledges supaya formatnya per tanggal.
