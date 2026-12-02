@@ -1065,7 +1065,7 @@ function bindDiv(v, jenis) { const s = v.querySelector('#lmsDiv'); if (s) s.onch
 
 const kompres = (file, maks = 1600) => new Promise((ok, gagal) => {
   const img = new Image(), u = URL.createObjectURL(file);
-  img.onload = () => { const s = Math.min(1, maks / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u); c.toBlob(b => b ? ok(b) : gagal(new Error('Gagal memproses gambar.')), 'image/jpeg', .85); };
+  img.onload = () => { const s = Math.min(1, maks / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u); c.toBlob(b => b ? ok(b) : gagal(new Error('Gagal memproses gambar.')), 'image/jpeg', .82); };
   img.onerror = () => gagal(new Error('File bukan gambar.')); img.src = u;
 });
 const keB64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => no(new Error('Gagal membaca gambar.')); r.readAsDataURL(blob); });
@@ -1118,12 +1118,17 @@ function lmsForm(jenis, x, after, salinan) {
   if (file) {
     $('#lf_gambar').oninput = e => { const p = $('#lfPrev'); p.src = e.target.value; p.style.display = e.target.value ? '' : 'none'; };
     file.onchange = () => { const f = file.files[0]; if (!f) return; run(null, async () => {
-      toast('Mengunggah gambar…');
       const blob = await kompres(f);
+      // Preview langsung dari perangkat, tombol Simpan ditahan sampai upload selesai
+      const lokal = URL.createObjectURL(blob), simpan = $('#lfSave');
+      $('#lfPrev').src = lokal; $('#lfPrev').style.display = ''; simpan.disabled = true; simpan.textContent = 'Mengunggah gambar…';
+      try {
       const { data, error } = await sb.functions.invoke('foto', { body: { action: 'unggah_lms', divisi: LMS.div, nama: f.name.replace(/\.[^.]+$/, '') + '.jpg', mime: 'image/jpeg', data: await keB64(blob) } });
       if (error) { let m = error.message; try { const j = await error.context.json(); if (j && j.error) m = j.error; } catch (_) { } throw new Error(m); }
       if (data && data.error) throw new Error(data.error);
-      $('#lf_gambar').value = data.url; $('#lfPrev').src = data.url; $('#lfPrev').style.display = ''; toast('Gambar terunggah.');
+      $('#lf_gambar').value = data.url; toast(`Gambar terunggah (${Math.round(blob.size / 1024)} KB).`);
+      } catch (e) { $('#lfPrev').style.display = 'none'; throw e; }
+      finally { simpan.disabled = false; simpan.textContent = 'Simpan'; }
     }); };
   }
   $('#lfSave').onclick = () => run($('#lfSave'), async () => {

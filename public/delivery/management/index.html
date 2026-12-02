@@ -208,7 +208,7 @@ body::before{background:var(--hg-deep)}
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="/shared/config.js"></script>
 <script src="/shared/auth.js"></script>
-<script src="/shared/foto.js"></script>
+<script src="/shared/foto.js?v=20261202"></script>
 <script>
 /* Tabel profesional: header beku, scroll, sort lewat panah di kanan judul kolom */
 const TBL = {};
@@ -694,10 +694,14 @@ async function absenSaya() {
       <div class="lok" id="lokBox" role="status"></div>
       <div class="row" style="margin-top:8px"><button class="btn-sm" id="lokBtn">Cek ulang lokasi</button><button class="btn-sm" id="camBtn">Nyalakan kamera</button></div>
       <div class="actions" style="justify-content:flex-start" id="absenBtns"></div></div></div></div>
-  <div class="card"><h2>Riwayat 7 hari</h2><div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th>Tanggal</th><th>Sesi</th><th>Status</th><th>Jam</th><th>Titik</th><th class="num">Jarak</th></tr></thead><tbody>
-  ${AB.mine.map(a => `<tr><td>${fmtShort(a.tanggal)}</td><td>${a.sesi}</td><td><span class="chip ${statusChip(a.status)}">${a.status}</span></td><td>${a.jam ? a.jam.slice(0, 5) : '—'}</td><td>${esc((D.points.find(t => t.id === a.point_id) || {}).nama || '—')}</td><td class="num">${a.jarak_m != null ? a.jarak_m + ' m' : '—'}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Belum ada riwayat.</td></tr>'}</tbody></table></div></div>`;
+  <div class="card"><h2>Riwayat 7 hari</h2><p class="sub" style="margin:2px 0 0">Klik baris untuk melihat foto absen.</p><div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th>Tanggal</th><th>Sesi</th><th>Status</th><th>Jam</th><th>Titik</th><th class="num">Jarak</th></tr></thead><tbody>
+  ${AB.mine.map(a => `<tr${a.foto_path ? ` class="click" data-foto="${esc(a.foto_path)}" data-n="${a.sesi} · ${fmtShort(a.tanggal)}${a.jam ? ' · ' + a.jam.slice(0, 5) : ''}" tabindex="0" title="Klik untuk melihat foto"` : ''}><td>${fmtShort(a.tanggal)}${a.foto_path ? ' <span class="small muted" aria-hidden="true">📷</span>' : ''}</td><td>${a.sesi}</td><td><span class="chip ${statusChip(a.status)}">${a.status}</span></td><td>${a.jam ? a.jam.slice(0, 5) : '—'}</td><td>${esc((D.points.find(t => t.id === a.point_id) || {}).nama || '—')}</td><td class="num">${a.jarak_m != null ? a.jarak_m + ' m' : '—'}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Belum ada riwayat.</td></tr>'}</tbody></table></div></div>`;
   if (!ses.length) { $('#absenBtns').innerHTML = '<span class="muted">Tidak ada jadwal absen hari ini.</span>'; }
   $('#lokBtn').onclick = cekLokasi; $('#camBtn').onclick = startCam;
+  out.querySelectorAll('tr[data-foto]').forEach(tr => {
+    const buka = () => run(null, async () => { tr.style.opacity = '.6'; try { const u = await signedUrl('foto-absen', tr.dataset.foto); if (!u) throw new Error('Foto tidak bisa dibuka.'); openModal(`${modalHead('Foto absen', esc(tr.dataset.n))}<img src="${u}" alt="Foto absen" style="width:100%;border-radius:12px">`); } finally { tr.style.opacity = ''; } });
+    tr.onclick = buka; tr.onkeydown = e => { if (e.key === 'Enter') buka(); };
+  });
   clearInterval(absenSaya.t); absenSaya.t = setInterval(() => { const c = $('#clock'); if (c) c.textContent = nowHM(); }, 30000);
   startCam(); cekLokasi();
 }
