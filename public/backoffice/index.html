@@ -52,7 +52,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .nav a:hover{background:rgba(255,255,255,.07)}
 .nav a.active{background:var(--hg-700);color:#fff;box-shadow:inset 3px 0 0 var(--sun)}
 .nav .grp{margin:14px 12px 4px;font-size:12px;color:#8fb59e;font-weight:600}
-.side-foot{margin-top:auto;padding-top:16px;border-top:1px solid rgba(255,255,255,.1);display:flex;flex-direction:column;gap:2px}
+.side-foot{margin-top:auto;padding-top:14px;border-top:1px solid rgba(255,255,255,.1)}
 .side-foot a{color:#cfe4d7;text-decoration:none;font-size:13px;padding:7px 12px;border-radius:8px}
 .side-foot a:hover{background:rgba(255,255,255,.07)}
 .me{padding:10px 12px;font-size:13px;color:#a9c9b6}.me b{color:#fff;display:block;font-size:14px}
@@ -203,7 +203,7 @@ body::before{background:var(--hg-deep)}
   <aside class="side" id="side" aria-label="Menu utama">
     <div class="brand"><img class="brand-logo" src="/shared/logo-putih.png" alt="Healthy Go"><div><b>Backoffice</b><small>All divisi</small></div></div>
     <nav class="nav" id="nav"></nav>
-    <div class="side-foot"><div class="me" id="meBox"></div><a href="/?portal=1">Kembali ke portal</a><a href="#" id="logoutLink">Keluar</a></div>
+    <div class="side-foot" id="meBox"></div>
   </aside>
   <div class="scrim" id="scrim"></div>
   <main><div class="top"><button class="menu-btn" id="menuBtn" aria-label="Buka menu">☰</button><h1 id="pageTitle">Backoffice</h1></div><div id="view"><div class="card empty">Memuat…</div></div></main>
@@ -213,6 +213,7 @@ body::before{background:var(--hg-deep)}
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="/shared/config.js"></script>
 <script src="/shared/auth.js"></script>
+<script src="/shared/me-card.js?v=20261229"></script>
 <script>
 /* Tabel profesional: header beku, scroll, sort lewat panah di kanan judul kolom */
 const TBL = {};
@@ -1452,12 +1453,11 @@ function render() {
 window.addEventListener('hashchange', () => { document.body.classList.remove('nav-open'); render(); window.scrollTo(0, 0); });
 $('#menuBtn').onclick = () => document.body.classList.add('nav-open');
 $('#scrim').onclick = () => document.body.classList.remove('nav-open');
-$('#logoutLink').onclick = e => { e.preventDefault(); HGAuth.logout(); };
 
 (async () => {
   const me = await HGAuth.guard('backoffice');
   ME = me.profile;
-  $('#meBox').innerHTML = `<b>${esc(ME.nama)}</b>${esc(ME.positions ? ME.positions.nama : ME.position_id)}`;
+  HGMeCard.pasang($('#meBox'), ME, { links: [{ href: '/?portal=1', label: 'Kembali ke portal' }] });
   try { await loadAll(); } catch (e) { $('#view').innerHTML = `<div class="card empty">Gagal memuat data: ${esc(e.message)}</div>`; return; }
   render();
 })();
