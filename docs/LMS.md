@@ -52,3 +52,11 @@ AI Knowledges (bahan Chat AI) diambil dari tabel `lms_ai_pengetahuan`. Tabel ini
 - Chat AI tahu tanggal hari ini (WIB). "menu hari ini / besok / kemarin / Senin / tanggal 5 / 3 Des / 03/12" diterjemahkan ke tanggal.
 - Pertanyaan menu hanya dijawab dari jadwal yang memuat tanggal itu. Kalau tidak ada: "Daftar menu untuk <tanggal> belum diupload." (tanpa memakai kuota Gemini).
 - Gambar jadwal yang sudah terbaca sebelum fitur ini: tekan **Baca ulang** di AI Knowledges supaya formatnya per tanggal.
+
+## Import CSV (Quiz, Refreshment, Cases, Case mingguan)
+Backoffice → LMS → tab terkait → **Import CSV** (tombol *Unduh contoh* memberi format yang benar).
+- Quiz/Refreshment: `Role, Pertanyaan, Opsi A … Opsi H (min. 2), Jawaban (A/B/… / 1/2/… / teks pilihan), Penjelasan (quiz), Urutan, Aktif`.
+- Cases: `Role, Kode, Judul, Situasi, Penjelasan, Solusi, Urutan, Aktif`. Case mingguan: `Role, Minggu, Judul, Situasi, Penjelasan, Solusi, Urutan, Aktif`.
+- Role = kode atau nama role; kosong → role dari filter. Pemisah koma, titik koma (Excel Indonesia), atau tab dikenali otomatis.
+- Pratinjau sebelum simpan: baris salah ditampilkan dengan nomor barisnya. Soal/judul yang sudah ada untuk role yang sama dilewati, jadi upload ulang aman.
+- Refreshment & Case mingguan: opsi menonaktifkan konten lama role yang ada di file.
