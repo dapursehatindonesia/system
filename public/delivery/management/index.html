@@ -208,7 +208,7 @@ body::before{background:var(--hg-deep)}
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="/shared/config.js"></script>
 <script src="/shared/auth.js"></script>
-<script src="/shared/me-card.js?v=20261229"></script>
+<script src="/shared/me-card.js?v=20261229b"></script>
 <script src="/shared/foto.js?v=20261202"></script>
 <script>
 /* Tabel profesional: header beku, scroll, sort lewat panah di kanan judul kolom */
@@ -1239,7 +1239,7 @@ window.addEventListener('error', e => { const v = $('#view'); if (v && /Memuat/.
   const dlv = ME.division_id === 'DLV', pj = ME.position_id;
   R = { pusat, admin: pusat || (dlv && pj === 'admin'), manajer: pusat || (dlv && pj === 'manajer'), hrd: dlv && pj === 'hrd', korlap: dlv && pj === 'korlap' };
   R.staf = R.admin || R.manajer || R.hrd;
-  HGMeCard.pasang($('#meBox'), ME, { links: [{ href: '/training/?d=DLV', label: 'Buka Training (LMS)' }, { href: '/?portal=1', label: 'Kembali ke portal' }] });
+  HGMeCard.pasang($('#meBox'), ME, { links: [{ href: '/training/?d=DLV', label: 'LMS', ikon: 'lms', title: 'Buka Training (LMS)' }, { href: '/?portal=1', label: 'Portal', ikon: 'portal', title: 'Kembali ke portal' }] });
   try { await loadAll(); } catch (e) { $('#view').innerHTML = `<div class="card empty">Gagal memuat data: ${esc(e.message)}</div>`; return; }
   render();
 })().catch(e => { $('#view').innerHTML = `<div class="card empty">Gagal memulai aplikasi: ${esc(e.message)}</div>`; });

@@ -213,7 +213,7 @@ body::before{background:var(--hg-deep)}
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="/shared/config.js"></script>
 <script src="/shared/auth.js"></script>
-<script src="/shared/me-card.js?v=20261229"></script>
+<script src="/shared/me-card.js?v=20261229b"></script>
 <script>
 /* Tabel profesional: header beku, scroll, sort lewat panah di kanan judul kolom */
 const TBL = {};
@@ -1457,7 +1457,7 @@ $('#scrim').onclick = () => document.body.classList.remove('nav-open');
 (async () => {
   const me = await HGAuth.guard('backoffice');
   ME = me.profile;
-  HGMeCard.pasang($('#meBox'), ME, { links: [{ href: '/?portal=1', label: 'Kembali ke portal' }] });
+  HGMeCard.pasang($('#meBox'), ME, { links: [{ href: '/?portal=1', label: 'Portal', ikon: 'portal', title: 'Kembali ke portal' }] });
   try { await loadAll(); } catch (e) { $('#view').innerHTML = `<div class="card empty">Gagal memuat data: ${esc(e.message)}</div>`; return; }
   render();
 })();
